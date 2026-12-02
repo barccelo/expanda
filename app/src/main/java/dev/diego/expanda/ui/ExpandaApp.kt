@@ -2104,9 +2104,9 @@ private fun GestureSelectorSettingsDialog(
                                 )
                                 Text(
                                     if (es) {
-                                        "Mantén Shift con el pulgar izquierdo y usa el derecho como trackpad libre: horizontal por caracteres y vertical por líneas visuales."
+                                        "Mantén el selector con un pulgar. Desliza el otro para seleccionar o toca una tecla: espacio (final), B (inicio), A (todo), Z/Y (deshacer/rehacer), C/X/V (copiar/cortar/pegar), F (buscar y reemplazar). Los atajos dependen de las teclas accesibles y del editor."
                                     } else {
-                                        "Hold Shift with your left thumb and use the right as a free trackpad: horizontal by characters and vertical by visual lines."
+                                        "Hold the selector with one thumb. Drag with the other to select, or tap a key: Space (end), B (start), A (all), Z/Y (undo/redo), C/X/V (copy/cut/paste), F (find and replace). Shortcuts depend on accessible keys and editor support."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

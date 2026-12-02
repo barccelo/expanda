@@ -32,6 +32,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.BackgroundColorSpan
 import android.util.Log
 import android.view.MotionEvent
+import android.view.KeyEvent
 import android.view.Gravity
 import android.view.View
 import android.view.ViewConfiguration
@@ -4980,7 +4981,126 @@ class ExpansionAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Resolve the actual accessible key under the second finger, never a fixed keyboard grid. */
+    private fun selectionShortcutAt(x: Int, y: Int): SelectionControlShortcut? {
+        val ime = runCatching { windows }.getOrDefault(emptyList())
+            .filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            .firstOrNull { Rect().also(it::getBoundsInScreen).contains(x, y) }
+            ?: return null
+        val root = ime.root ?: return null
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var best: SelectionControlShortcut? = null
+        var bestArea = Long.MAX_VALUE
+        var visited = 0
+        try {
+            while (queue.isNotEmpty() && visited++ < 500) {
+                val key = queue.removeFirst()
+                try {
+                    val bounds = Rect().also(key::getBoundsInScreen)
+                    if (!bounds.contains(x, y) || !key.isVisibleToUser) continue
+                    val shortcut = SelectionControlShortcut.fromLabel(key.text?.toString())
+                        ?: SelectionControlShortcut.fromLabel(key.contentDescription?.toString())
+                    val area = bounds.width().toLong() * bounds.height()
+                    if (shortcut != null && area > 0 && area < bestArea) {
+                        best = shortcut
+                        bestArea = area
+                    }
+                    for (i in 0 until key.childCount) key.getChild(i)?.let(queue::addLast)
+                } finally {
+                    @Suppress("DEPRECATION")
+                    key.recycle()
+                }
+            }
+        } finally {
+            while (queue.isNotEmpty()) {
+                @Suppress("DEPRECATION")
+                queue.removeFirst().recycle()
+            }
+        }
+        return best
+    }
+
+    private fun runSelectionControlShortcut(shortcut: SelectionControlShortcut): Boolean {
+        val node = findFocusedEditableForSelectionGesture() ?: return false
+        try {
+            val settings = settingsRepository.settings.value
+            val packageName = node.packageName?.toString().orEmpty()
+            val anchor = selectionGestureEditorAnchor ?: return false
+            if (!settings.expansionEnabled || settings.isPaused ||
+                packageName.isBlank() || packageName in settings.globallyExcludedPackages ||
+                !isSelectionGestureEditor(node) ||
+                !SuggestionAnchorPolicy.shouldKeep(anchor, createSuggestionAnchor(node, packageName))
+            ) return false
+            val text = editableText(node)
+            val success = when (shortcut) {
+                SelectionControlShortcut.END -> setSelection(node, text.length, text.length)
+                SelectionControlShortcut.START -> setSelection(node, 0, 0)
+                SelectionControlShortcut.SELECT_ALL -> setSelection(node, 0, text.length)
+                SelectionControlShortcut.COPY -> node.performAction(AccessibilityNodeInfo.ACTION_COPY)
+                SelectionControlShortcut.CUT -> node.performAction(AccessibilityNodeInfo.ACTION_CUT)
+                SelectionControlShortcut.PASTE -> node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                SelectionControlShortcut.UNDO -> {
+                    if (canUndoSelection(anchor, text)) {
+                        undoSelectionToolbarAction()
+                        true
+                    } else sendSelectionControlKey(packageName, KeyEvent.KEYCODE_Z)
+                }
+                SelectionControlShortcut.REDO -> sendSelectionControlKey(packageName, KeyEvent.KEYCODE_Y)
+                SelectionControlShortcut.FIND -> {
+                    val rawStart = node.textSelectionStart
+                    val rawEnd = node.textSelectionEnd
+                    val start = if (rawStart in 0..text.length && rawEnd in 0..text.length && rawStart != rawEnd)
+                        minOf(rawStart, rawEnd) else 0
+                    val end = if (rawStart in 0..text.length && rawEnd in 0..text.length && rawStart != rawEnd)
+                        maxOf(rawStart, rawEnd) else text.length
+                    if (start == end || !setSelection(node, start, end)) false else {
+                        selectionToolbarState = SelectionToolbarState(anchor, start, end, text.substring(start, end))
+                        showFindReplaceOverlay()
+                        true
+                    }
+                }
+            }
+            if (success) {
+                pendingSmartCursorCase = null
+                selectionGestureActiveCursor = null
+                runCatching { node.refresh() }
+                val updated = editableText(node)
+                val start = node.textSelectionStart.coerceIn(0, updated.length)
+                val end = node.textSelectionEnd.coerceIn(0, updated.length)
+                selectionGestureInitialStart = minOf(start, end)
+                selectionGestureInitialEnd = maxOf(start, end)
+                selectionGestureAnchorCursor = end
+                if (settings.hapticFeedback) vibrateTick()
+            }
+            return success
+        } finally {
+            @Suppress("DEPRECATION")
+            node.recycle()
+        }
+    }
+
+    private fun sendSelectionControlKey(packageName: String, keyCode: Int): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        return runCatching {
+            val method = inputMethod ?: return false
+            if (method.currentInputEditorInfo?.packageName != packageName) return false
+            val connection = method.currentInputConnection ?: return false
+            val now = SystemClock.uptimeMillis()
+            val meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+            for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                connection.sendKeyEvent(KeyEvent(now, now, action, keyCode, 0, meta))
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     private fun createSelectionGestureTrackpadTouchListener(): View.OnTouchListener {
+        val shortcutTouchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        var shortcutDownX = 0f
+        var shortcutDownY = 0f
+        var shortcutDownAt = 0L
+        var shortcutMoved = false
         var lastRawX = 0f
         var lastRawY = 0f
         var accumulatedX = 0f
@@ -5128,6 +5248,10 @@ class ExpansionAccessibilityService : AccessibilityService() {
         return View.OnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    shortcutDownX = event.rawX
+                    shortcutDownY = event.rawY
+                    shortcutDownAt = event.eventTime
+                    shortcutMoved = false
                     lastRawX = event.rawX
                     lastRawY = event.rawY
                     accumulatedX = 0f
@@ -5137,15 +5261,30 @@ class ExpansionAccessibilityService : AccessibilityService() {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
+                    if (kotlin.math.abs(event.rawX - shortcutDownX) > shortcutTouchSlop ||
+                        kotlin.math.abs(event.rawY - shortcutDownY) > shortcutTouchSlop
+                    ) shortcutMoved = true
                     accumulatedX += event.rawX - lastRawX
                     accumulatedY += event.rawY - lastRawY
                     lastRawX = event.rawX
                     lastRawY = event.rawY
+                    // A tiny intentional selection step also disqualifies a shortcut tap.
+                    if (kotlin.math.abs(accumulatedX) >= dp(SELECTION_GESTURE_CHAR_STEP_DP) ||
+                        kotlin.math.abs(accumulatedY) >= dp(SELECTION_GESTURE_LINE_STEP_DP)
+                    ) shortcutMoved = true
                     consumeMovement()
                     true
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (event.actionMasked == MotionEvent.ACTION_UP && !shortcutMoved &&
+                        event.eventTime - shortcutDownAt <= 400L &&
+                        kotlin.math.abs(event.rawX - shortcutDownX) <= shortcutTouchSlop &&
+                        kotlin.math.abs(event.rawY - shortcutDownY) <= shortcutTouchSlop
+                    ) {
+                        selectionShortcutAt(event.rawX.roundToInt(), event.rawY.roundToInt())
+                            ?.let(::runSelectionControlShortcut)
+                    }
                     accumulatedX = 0f
                     accumulatedY = 0f
                     returnedToOrigin = false
