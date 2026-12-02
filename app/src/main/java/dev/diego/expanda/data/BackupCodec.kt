@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /** Versioned backup boundary for the canonical [TextMatch] model. */
 object BackupCodec {
-    const val FORMAT_VERSION = 6
+    const val FORMAT_VERSION = 7
 
     data class ActionSnapshot(
         val enabledIds: Set<String> = emptySet(),

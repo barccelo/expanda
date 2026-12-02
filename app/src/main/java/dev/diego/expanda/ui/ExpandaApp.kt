@@ -4,6 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.graphics.asImageBitmap
+import dev.diego.expanda.data.SnippetImageFiles
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -837,7 +843,7 @@ private fun SnippetRow(
         supportingContent = {
             Column {
                 Text(
-                    match.replace,
+                    if (match.imagePngBase64 != null) tr("Image snippet", "Snippet de imagen") else match.replace,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                     maxLines = 2,
@@ -3454,6 +3460,25 @@ private fun SnippetEditorScreen(
             if (it.kind == TriggerKind.REGEX) "regex:${it.pattern}" else it.pattern
         }.orEmpty())
     }
+    var imageMode by remember(initial) { mutableStateOf(initial?.imagePngBase64 != null) }
+    var imagePayload by remember(initial) { mutableStateOf(initial?.imagePngBase64) }
+    var imageLoading by remember(initial) { mutableStateOf(false) }
+    val imageContext = LocalContext.current
+    val imageScope = rememberCoroutineScope()
+    val imageReadError = tr("Could not import the image.", "No se pudo importar la imagen.")
+    fun importImage(uri: android.net.Uri?) {
+        if (uri == null) return
+        imageLoading = true
+        imageScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { SnippetImageFiles.importPng(imageContext, uri) }
+            }
+            result.onSuccess { imagePayload = it; imageMode = true }
+            imageLoading = false
+            if (result.isFailure) snackbarHostState.showSnackbar(imageReadError)
+        }
+    }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> importImage(uri) }
     var replacementFields by remember(initial) {
         mutableStateOf(
             initial?.replacements.orEmpty().ifEmpty { listOf("") }
@@ -3573,7 +3598,7 @@ private fun SnippetEditorScreen(
         bottomBar = {
             Surface(tonalElevation = 3.dp) {
                 Column(Modifier.fillMaxWidth().imePadding()) {
-                    activeTemplateIndex?.let { activeIndex ->
+                    activeTemplateIndex?.takeUnless { imageMode }?.let { activeIndex ->
                         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                             Text(tr("Insert into replacement"), style = MaterialTheme.typography.labelLarge)
                             TemplateTokenToolbar(
@@ -3596,9 +3621,10 @@ private fun SnippetEditorScreen(
                     ) {
                         TextButton(onClick = onDismiss) { Text(tr("Cancel")) }
                         Button(
-                            enabled = triggerText.isNotBlank() && replacementFields.firstOrNull()?.text?.isNotEmpty() == true,
+                            enabled = !imageLoading && triggerText.isNotBlank() &&
+                                (if (imageMode) imagePayload != null else replacementFields.firstOrNull()?.text?.isNotEmpty() == true),
                             onClick = {
-                                val replacements = replacementFields.map { it.text }
+                                val replacements = if (imageMode) listOf("") else replacementFields.map { it.text }
                                 val caseOptions = MatchOptions(
                                     activation = activation,
                                     delimiters = delimiters,
@@ -3625,14 +3651,15 @@ private fun SnippetEditorScreen(
                                             }
                                     },
                                     replacements = replacements,
-                                    selectionMode = if (showReplacementSelection) {
+                                    imagePngBase64 = if (imageMode) imagePayload else null,
+                                    selectionMode = if (!imageMode && showReplacementSelection) {
                                         selectionMode
                                     } else {
                                         TemplateSelectionMode.FIRST
                                     },
                                     label = label, tags = tags,
                                     searchTerms = searchTerms.split(',').map(String::trim).filter(String::isNotBlank).toSet(),
-                                    vars = variables,
+                                    vars = if (imageMode) emptyList() else variables,
                                     compatibilityWarnings = compatibilityWarnings,
                                     excludedPackages = excludedPackages,
                                     options = caseOptions,
@@ -3807,6 +3834,64 @@ private fun SnippetEditorScreen(
             }
 
             item {
+                Text(tr("Content type", "Tipo de contenido"), style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !imageMode, onClick = { imageMode = false },
+                        label = { Text(tr("Text", "Texto")) })
+                    FilterChip(selected = imageMode, onClick = {
+                        imageMode = true
+                        activeTemplateIndex = null
+                        focusManager.clearFocus()
+                    }, label = { Text(tr("Image", "Imagen")) })
+                }
+            }
+            if (imageMode) {
+                item {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val preview = remember(imagePayload) {
+                                imagePayload?.let { runCatching { SnippetImageFiles.preview(it) }.getOrNull() }
+                            }
+                            if (preview != null) {
+                                Image(
+                                    bitmap = preview.asImageBitmap(),
+                                    contentDescription = tr("Image preview", "Vista previa de la imagen"),
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp),
+                                )
+                            } else {
+                                Text(tr("Add an image to this snippet", "Agrega una imagen a este snippet"))
+                            }
+                            if (imageLoading) CircularProgressIndicator(Modifier.size(24.dp))
+                            OutlinedButton(
+                                enabled = !imageLoading,
+                                onClick = { imagePicker.launch("image/*") },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(tr("Choose from gallery", "Elegir de la galería")) }
+                            OutlinedButton(
+                                enabled = !imageLoading,
+                                onClick = {
+                                    val clipboard = imageContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    val clip = runCatching { clipboard.primaryClip }.getOrNull()
+                                    val uri = clip?.let { if (it.itemCount > 0) it.getItemAt(0).uri else null }
+                                    if (uri != null) importImage(uri)
+                                    else imageScope.launch { snackbarHostState.showSnackbar(imageReadError) }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(tr("Paste image", "Pegar imagen")) }
+                            if (imagePayload != null) TextButton(onClick = { imagePayload = null }) {
+                                Text(tr("Remove image", "Eliminar imagen"))
+                            }
+                            Text(
+                                tr("Images are saved in the backup. Insertion depends on the receiving app.",
+                                    "Las imágenes se guardan en el respaldo. La inserción depende de la aplicación receptora."),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+            item {
                 Text(tr("Replacements"), style = MaterialTheme.typography.titleSmall)
             }
             itemsIndexed(replacementFields, key = { index, _ -> "replacement-$index" }) { index, replacement ->
@@ -3882,6 +3967,7 @@ private fun SnippetEditorScreen(
                         onSelectionModeChanged = { selectionMode = it },
                     )
                 }
+            }
             }
         }
     }

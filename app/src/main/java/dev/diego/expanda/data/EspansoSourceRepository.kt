@@ -221,7 +221,8 @@ class EspansoSourceRepository(
 
     suspend fun saveMatch(match: TextMatch): Long = withContext(io) {
         mutation.withLock {
-            val sourcePath = match.sourceFile?.let(EspansoFolderAccess::safeRelativePath) ?: BASE_FILE
+            val sourcePath = match.sourceFile?.let(EspansoFolderAccess::safeRelativePath)
+                ?: if (match.imagePngBase64 != null) "expanda-image-${java.util.UUID.randomUUID()}.yml" else BASE_FILE
             val current = readAuthoritativeForEdit(sourcePath, allowMissing = match.sourceMatchIndex == null)
             val original = current.firstOrNull { it.relativePath == sourcePath }
                 ?: EspansoSourceFile(sourcePath, "matches: []\n")

@@ -73,6 +73,8 @@ import dev.diego.expanda.engine.TemplateFieldRequest
 import dev.diego.expanda.engine.TemplateSelector
 import dev.diego.expanda.engine.TriggerMatcher
 import dev.diego.expanda.data.AppSettings
+import dev.diego.expanda.data.SnippetImageFiles
+import android.widget.Toast
 import dev.diego.expanda.data.DisplayLanguage
 import dev.diego.expanda.data.SettingsRepository
 import dev.diego.expanda.data.SelectionCustomWrapper
@@ -2927,13 +2929,14 @@ class ExpansionAccessibilityService : AccessibilityService() {
         expansion: ExpansionMatch,
         manualIndex: Int? = null,
     ): RenderedTemplate {
+        if (expansion.match.imagePngBase64 != null) return RenderedTemplate("", 0)
         val clipboardText = readClipboardTextOrNull()
         Log.d(TAG, "renderMatch: clipboard=${clipboardText?.let { "${it.length} chars" } ?: "null (will use marker)"}")
         return TemplateRenderer(
             clipboard = { clipboardText ?: CLIPBOARD_PASTE_MARKER },
             matchResolver = { trigger ->
                 repository.matches.value.firstOrNull { nested ->
-                    nested.runsOnAndroid && nested.triggers.any {
+                    nested.runsOnAndroid && nested.imagePngBase64 == null && nested.triggers.any {
                         it.pattern.equals(trigger, ignoreCase = true)
                     }
                 }
@@ -2957,6 +2960,9 @@ class ExpansionAccessibilityService : AccessibilityService() {
         settings: AppSettings,
         clipboardCaptureAttempted: Boolean = false,
     ): Boolean {
+        if (match.match.imagePngBase64 != null && match.match.runsOnAndroid) {
+            return pasteImageSnippet(node, originalText, match, packageName, settings)
+        }
         if (rendered.unresolvedTokens.isNotEmpty() || !match.match.runsOnAndroid) {
             Log.w(TAG, "Blocked unsafe expansion: ${rendered.unresolvedTokens}")
             return false
@@ -7597,6 +7603,56 @@ class ExpansionAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Paste a content URI, not a string or a file path. Do not separately erase the
+     * trigger: if the target rejects rich clipboard content, its text is preserved.
+     * Leave the image on the clipboard so the user can paste manually if needed.
+     */
+    private fun pasteImageSnippet(
+        node: AccessibilityNodeInfo,
+        originalText: String,
+        match: ExpansionMatch,
+        packageName: String,
+        settings: AppSettings,
+    ): Boolean {
+        if (node.isPassword || isPasswordInput(node.inputType)) return false
+        val image = match.match.imagePngBase64 ?: return false
+        val start = match.replaceFrom
+        val end = match.replaceTo - match.trailingDelimiter.length
+        if (start !in 0..end || end > originalText.length) return false
+        val uri = runCatching { SnippetImageFiles.clipboardUri(this, image) }.getOrElse {
+            Toast.makeText(this, localizedSelectionUi(settings, "Image could not be opened", "No se pudo abrir la imagen"), Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val manager = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        if (!runCatching {
+                manager.setPrimaryClip(ClipData("Expanda image", arrayOf("image/png"), ClipData.Item(uri)))
+            }.isSuccess) return false
+
+        pendingSmartCursorCase = null
+        reversibleExpansion = null
+        suppressedExpansion = null
+        lastAppliedText = originalText
+        lastAppliedAt = SystemClock.elapsedRealtime()
+        programmaticSelectionUntil = lastAppliedAt + PROGRAMMATIC_SELECTION_GRACE_MS
+        val selected = setSelection(node, start, end)
+        val pasted = selected && runCatching {
+            node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        }.getOrDefault(false)
+        if (!pasted) {
+            if (selected) setSelection(node, match.replaceTo, match.replaceTo)
+            Toast.makeText(
+                this,
+                localizedSelectionUi(settings, "Image copied. Paste it manually if supported.", "Imagen copiada. Pégala manualmente si la aplicación lo permite."),
+                Toast.LENGTH_SHORT,
+            ).show()
+            return false
+        }
+        hideSuggestions()
+        finishExpansion(match.match, packageName, settings)
+        return true
+    }
+
     private fun pasteReplacement(
         node: AccessibilityNodeInfo,
         start: Int,
@@ -8144,7 +8200,10 @@ class ExpansionAccessibilityService : AccessibilityService() {
             })
         } else {
             addView(TextView(this@ExpansionAccessibilityService).apply {
-                text = highlightedTemplateTokens(match.replace.trim().take(PREVIEW_LENGTH), ui.theme)
+                text = highlightedTemplateTokens(
+                    if (match.imagePngBase64 != null) localizedSelectionUi(settings, "Image", "Imagen")
+                    else match.replace.trim().take(PREVIEW_LENGTH), ui.theme,
+                )
                 setTextColor(ui.theme.onSurfaceVariant)
                 textSize = ui.scaled(15f)
                 maxLines = 3
@@ -8768,7 +8827,9 @@ class ExpansionAccessibilityService : AccessibilityService() {
     }
 
     private fun matchPreview(match: TextMatch): String =
-        match.label.ifBlank { match.replace }
+        match.label.ifBlank {
+            if (match.imagePngBase64 != null) "Image / Imagen" else match.replace
+        }
             .replace('\n', ' ')
             .replace(Regex("\\s+"), " ")
             .trim()

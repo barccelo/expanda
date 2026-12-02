@@ -12,7 +12,7 @@ object CsvCodec {
         "trigger", "replace", "triggerKinds", "label", "tags", "searchTerms",
         "enabled", "suggestionEnabled", "caseSensitive", "activation", "delimiters", "leftWord", "rightWord",
         "propagateCase", "uppercaseStyle", "excludedPackages", "vars", "selectionMode",
-        "templateIndex", "usageCount", "createdAt", "updatedAt",
+        "templateIndex", "usageCount", "createdAt", "updatedAt", "imagePngBase64",
     )
 
     fun encode(matches: List<TextMatch>): String = buildString {
@@ -41,6 +41,7 @@ object CsvCodec {
                 match.usageCount.toString(),
                 match.createdAt.toString(),
                 match.updatedAt.toString(),
+                match.imagePngBase64.orEmpty(),
             )
             appendLine(fields.joinToString(",", transform = ::escape))
         }
@@ -102,6 +103,9 @@ object CsvCodec {
                 TextMatch(
                     triggers = triggers,
                     replacements = replacements,
+                    imagePngBase64 = raw(row, "imagePngBase64")?.takeIf(String::isNotBlank)?.also {
+                        ImageSnippetData.requireValid(it)
+                    },
                     label = text(row, "label"),
                     tags = decodeStringList(text(row, "tags").ifBlank { text(row, "folder") }).toSet(),
                     searchTerms = decodeStringList(text(row, "searchTerms")).toSet(),

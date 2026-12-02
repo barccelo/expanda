@@ -16,6 +16,7 @@ object MatchJsonCodec {
             }
         })
         put("replacements", JSONArray(match.replacements))
+        match.imagePngBase64?.let { put("imagePngBase64", it) }
         put("label", match.label)
         put("tags", JSONArray(match.tags.sortedWith(String.CASE_INSENSITIVE_ORDER)))
         put("searchTerms", JSONArray(match.searchTerms.sortedWith(String.CASE_INSENSITIVE_ORDER)))
@@ -56,6 +57,9 @@ object MatchJsonCodec {
                 )
             },
             replacements = json.optJSONArray("replacements").values(),
+            imagePngBase64 = json.optString("imagePngBase64").takeIf(String::isNotBlank)?.also {
+                ImageSnippetData.requireValid(it)
+            },
             label = json.optString("label"),
             tags = json.optJSONArray("tags").strings().toSet(),
             searchTerms = json.optJSONArray("searchTerms").strings().toSet(),

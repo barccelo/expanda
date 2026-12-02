@@ -230,7 +230,13 @@ object EspansoYamlCodec {
             RuntimeCompatibility.DESKTOP_ONLY
         }
         var sourceEditMode = if (unknownFields.isEmpty()) SourceEditMode.VISUAL else SourceEditMode.SOURCE_ONLY
+        val imagePng = if (map.containsKey("expanda_image_png")) {
+            stringValue(map["expanda_image_png"]).also {
+                ImageSnippetData.requireValid(it)
+            }
+        } else null
         val replacement = when {
+            imagePng != null -> ""
             map.containsKey("replace") -> stringValue(map["replace"])
             map["form"] is String -> {
                 val form = map["form"].toString()
@@ -290,6 +296,7 @@ object EspansoYamlCodec {
         return TextMatch(
             triggers = triggers,
             replacements = listOf(replacement),
+            imagePngBase64 = imagePng,
             label = stringValue(map["label"]),
             searchTerms = stringList(map["search_terms"]).toSet(),
             enabled = if (map.containsKey("enabled")) booleanValue(map["enabled"], true)
@@ -418,6 +425,15 @@ object EspansoYamlCodec {
             )
         }
 
+        match.imagePngBase64?.let { image ->
+            ImageSnippetData.requireValid(image)
+            base["expanda_image_png"] = image
+            issues += CompatibilityIssue(
+                CompatibilitySeverity.INFO, source,
+                "Embedded image is an Expanda Android extension; desktop Espanso does not execute it.",
+            )
+            return listOf(base)
+        }
         val templates = match.replacements
         return when (match.selectionMode) {
             TemplateSelectionMode.FIRST -> {
@@ -747,7 +763,7 @@ object EspansoYamlCodec {
     private val PORTABLE_VARIABLE_TYPES = setOf("echo", "date", "choice", "random", "clipboard", "form", "match")
     private val ROOT_FIELDS = setOf("matches", "global_vars", "imports", "anchors")
     private val SUPPORTED_MATCH_FIELDS = setOf(
-        "trigger", "triggers", "regex", "replace", "form", "form_fields", "label", "search_terms", "vars",
+        "trigger", "triggers", "regex", "replace", "form", "form_fields", "label", "search_terms", "vars", "expanda_image_png",
         "word", "left_word", "right_word", "propagate_case", "uppercase_style",
         "case_sensitive", "caseSensitive", "case", "enabled", "disabled",
     )

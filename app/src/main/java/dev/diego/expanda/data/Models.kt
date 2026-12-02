@@ -83,6 +83,8 @@ data class TextMatch(
     val sourceFile: String? = null,
     /** Zero-based position inside sourceFile's matches list. */
     val sourceMatchIndex: Int? = null,
+    /** Local, self-contained PNG payload for Android image snippets. */
+    val imagePngBase64: String? = null,
 ) {
     val trigger: String get() = triggers.firstOrNull()?.pattern.orEmpty()
     val replace: String get() = replacements.firstOrNull().orEmpty()
