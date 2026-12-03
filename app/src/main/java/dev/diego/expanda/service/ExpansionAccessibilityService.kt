@@ -7603,10 +7603,12 @@ class ExpansionAccessibilityService : AccessibilityService() {
         }
     }
 
+    private var imagePasteGeneration = 0L
+
     /**
-     * Paste a content URI, not a string or a file path. Do not separately erase the
-     * trigger: if the target rejects rich clipboard content, its text is preserved.
-     * Leave the image on the clipboard so the user can paste manually if needed.
+     * Rich clipboard receivers (including chat composers) may attach media without
+     * replacing the selected text. Remove only the matched trigger, verify the
+     * same editor now contains the expected text, then paste at the collapsed caret.
      */
     private fun pasteImageSnippet(
         node: AccessibilityNodeInfo,
@@ -7624,32 +7626,115 @@ class ExpansionAccessibilityService : AccessibilityService() {
             Toast.makeText(this, localizedSelectionUi(settings, "Image could not be opened", "No se pudo abrir la imagen"), Toast.LENGTH_SHORT).show()
             return false
         }
+        val anchor = createSuggestionAnchor(node, packageName)
+        val expected = originalText.removeRange(start, end)
+        val generation = ++imagePasteGeneration
         val manager = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        if (!runCatching {
-                manager.setPrimaryClip(ClipData("Expanda image", arrayOf("image/png"), ClipData.Item(uri)))
-            }.isSuccess) return false
+        var deletionRequested = start == end
+        var retriedDeletion = false
 
-        pendingSmartCursorCase = null
-        reversibleExpansion = null
-        suppressedExpansion = null
-        lastAppliedText = originalText
-        lastAppliedAt = SystemClock.elapsedRealtime()
-        programmaticSelectionUntil = lastAppliedAt + PROGRAMMATIC_SELECTION_GRACE_MS
-        val selected = setSelection(node, start, end)
-        val pasted = selected && runCatching {
-            node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-        }.getOrDefault(false)
-        if (!pasted) {
-            if (selected) setSelection(node, match.replaceTo, match.replaceTo)
+        fun putImageOnClipboard(): Boolean = runCatching {
+            manager.setPrimaryClip(ClipData("Expanda image", arrayOf("image/png"), ClipData.Item(uri)))
+        }.isSuccess
+
+        fun fallback() {
+            if (generation != imagePasteGeneration) return
+            val copied = putImageOnClipboard()
             Toast.makeText(
                 this,
-                localizedSelectionUi(settings, "Image copied. Paste it manually if supported.", "Imagen copiada. Pégala manualmente si la aplicación lo permite."),
+                if (copied) localizedSelectionUi(settings, "Image copied. Paste it manually if supported.", "Imagen copiada. Pégala manualmente si la aplicación lo permite.")
+                else localizedSelectionUi(settings, "Image could not be copied", "No se pudo copiar la imagen"),
                 Toast.LENGTH_SHORT,
             ).show()
-            return false
         }
+
+        fun requestDeletion(editor: AccessibilityNodeInfo): Boolean {
+            // No clipboard-based text replacement here: its delayed clipboard
+            // restoration could overwrite the image before the receiver reads it.
+            val arguments = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expected)
+            }
+            return runCatching {
+                editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+            }.getOrDefault(false)
+        }
+
+        fun advance(attempt: Int) {
+            if (generation != imagePasteGeneration) return
+            val currentSettings = settingsRepository.settings.value
+            if (!currentSettings.expansionEnabled || currentSettings.isPaused ||
+                packageName in currentSettings.globallyExcludedPackages
+            ) return
+            clearAccessibilityCache()
+            val editor = findAnchoredEditor(anchor)
+            if (editor == null) {
+                if (attempt < 5) mainHandler.postDelayed({ advance(attempt + 1) }, 50L)
+                else fallback()
+                return
+            }
+            try {
+                runCatching { editor.refresh() }
+                val current = editableText(editor)
+                if (current == expected) {
+                    if (!setSelection(editor, start, start) &&
+                        (editor.textSelectionStart != start || editor.textSelectionEnd != start)
+                    ) {
+                        if (attempt < 8) mainHandler.postDelayed({ advance(attempt + 1) }, 50L)
+                        else fallback()
+                        return
+                    }
+                    if (!putImageOnClipboard()) {
+                        fallback()
+                        return
+                    }
+                    val pasted = runCatching {
+                        editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                    }.getOrDefault(false)
+                    if (pasted) {
+                        hideSuggestions()
+                        finishExpansion(match.match, packageName, settings)
+                    } else fallback()
+                    return
+                }
+                // Do not change a field the user has edited while waiting.
+                if (current != originalText) {
+                    if (!deletionRequested && attempt < 4) {
+                        mainHandler.postDelayed({ advance(attempt + 1) }, 50L)
+                    } else fallback()
+                    return
+                }
+                if (!deletionRequested || (attempt >= 5 && !retriedDeletion)) {
+                    if (deletionRequested) retriedDeletion = true
+                    deletionRequested = true
+                    pendingSmartCursorCase = null
+                    clearExpansionUndo()
+                    lastAppliedText = expected
+                    lastAppliedAt = SystemClock.elapsedRealtime()
+                    programmaticSelectionUntil = lastAppliedAt + PROGRAMMATIC_SELECTION_GRACE_MS
+                    if (!requestDeletion(editor)) {
+                        // Fallback for editors that reject SET_TEXT. Verify the
+                        // selection before CUT so no surrounding text is removed.
+                        val selected = setSelection(editor, start, end)
+                        runCatching { editor.refresh() }
+                        if (selected && editor.textSelectionStart == start &&
+                            editor.textSelectionEnd == end && editableText(editor) == originalText
+                        ) {
+                            runCatching { editor.performAction(AccessibilityNodeInfo.ACTION_CUT) }
+                        }
+                    }
+                }
+                if (attempt < 8) mainHandler.postDelayed({ advance(attempt + 1) }, 50L)
+                else fallback()
+            } finally {
+                @Suppress("DEPRECATION")
+                editor.recycle()
+            }
+        }
+
         hideSuggestions()
-        finishExpansion(match.match, packageName, settings)
+        // Schedule outside the original text-change callback so that the editor
+        // can finish committing the trigger before we remove it.
+        mainHandler.post { advance(0) }
         return true
     }
 
