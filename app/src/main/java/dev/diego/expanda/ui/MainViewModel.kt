@@ -276,6 +276,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSelectionGestureHotspotEnabled(enabled: Boolean) = viewModelScope.launch {
         settingsRepository.setSelectionGestureHotspotEnabled(enabled)
     }
+    fun setSelectionControlShortcut(actionId: String, key: String) = viewModelScope.launch {
+        settingsRepository.setSelectionControlShortcut(actionId, key)
+    }
+    fun resetSelectionControlShortcuts() = viewModelScope.launch {
+        settingsRepository.resetSelectionControlShortcuts()
+    }
     fun setSelectionGestureHotspotLayout(
         xFraction: Float,
         yFraction: Float,

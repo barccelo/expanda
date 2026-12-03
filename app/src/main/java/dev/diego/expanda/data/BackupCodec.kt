@@ -2,6 +2,7 @@ package dev.diego.expanda.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import dev.diego.expanda.service.SelectionControlShortcut
 
 /** Versioned backup boundary for the canonical [TextMatch] model. */
 object BackupCodec {
@@ -100,6 +101,7 @@ object BackupCodec {
         put("selectionToolbarHeightDp", settings.selectionToolbarHeightDp)
         put("selectionToolbarQuickActionIds", JSONArray(settings.selectionToolbarQuickActionIds))
         put("selectionGestureHotspotEnabled", settings.selectionGestureHotspotEnabled)
+        put("selectionControlShortcuts", JSONObject(SelectionControlShortcut.encode(settings.selectionControlShortcuts)))
         put(
             "selectionActionGroupConfigs",
             selectionActionGroupConfigsToJson(settings.selectionActionGroupConfigs),
@@ -149,6 +151,7 @@ object BackupCodec {
         ),
         selectionGestureHotspotEnabled =
             json.optBoolean("selectionGestureHotspotEnabled", true),
+        selectionControlShortcuts = SelectionControlShortcut.decode(json.optJSONObject("selectionControlShortcuts")?.toString()),
         selectionToolbarQuickActionIds = if (json.has("selectionToolbarQuickActionIds")) {
             json.stringList("selectionToolbarQuickActionIds")
                 .filter { it in SettingsRepository.AVAILABLE_SELECTION_TOOLBAR_QUICK_ACTIONS }

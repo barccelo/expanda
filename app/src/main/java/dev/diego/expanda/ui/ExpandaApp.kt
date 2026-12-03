@@ -90,6 +90,9 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import dev.diego.expanda.service.SelectionControlShortcut
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1510,6 +1513,8 @@ private fun SettingsScreen(
                 onDismiss = { showGestureSelectorSettings = false },
                 onEnabledChanged = viewModel::setSelectionGestureHotspotEnabled,
                 onLayoutChanged = viewModel::setSelectionGestureHotspotLayout,
+                onShortcutChanged = { action, key -> viewModel.setSelectionControlShortcut(action, key) },
+                onResetShortcuts = { viewModel.resetSelectionControlShortcuts() },
             )
         }
         if (showSnippetSuggestionSettings) {
@@ -1919,7 +1924,10 @@ private fun GestureSelectorSettingsDialog(
     onDismiss: () -> Unit,
     onEnabledChanged: (Boolean) -> Unit,
     onLayoutChanged: (Float, Float, Float, Float) -> Unit,
+    onShortcutChanged: (String, String) -> Unit,
+    onResetShortcuts: () -> Unit,
 ) {
+    var showControlShortcuts by remember { mutableStateOf(false) }
     var calibrating by remember { mutableStateOf(false) }
     var calibrationText by remember {
         mutableStateOf("Expanda · selecciona este texto para probar el gesto")
@@ -1954,7 +1962,9 @@ private fun GestureSelectorSettingsDialog(
     }
 
     BackHandler {
-        if (calibrating) {
+        if (showControlShortcuts) {
+            showControlShortcuts = false
+        } else if (calibrating) {
             calibrating = false
         } else {
             close()
@@ -1975,11 +1985,15 @@ private fun GestureSelectorSettingsDialog(
         ) {
             Column {
                 SettingsDialogHeader(
-                    title = if (es) "Selector gestual" else "Gesture selector",
-                    subtitle = if (es) {
-                        "Configura el hotspot de Shift y el trackpad de dos pulgares."
+                    title = if (showControlShortcuts) {
+                        if (es) "Atajos Ctrl" else "Ctrl shortcuts"
+                    } else if (es) "Selector gestual" else "Gesture selector",
+                    subtitle = if (showControlShortcuts) {
+                        if (es) "Personaliza las combinaciones del selector." else "Customize selector key combinations."
+                    } else if (es) {
+                        "Configura el selector y el trackpad de dos pulgares."
                     } else {
-                        "Configure the Shift hotspot and two-thumb trackpad."
+                        "Configure the hotspot and two-thumb trackpad."
                     },
                     onClose = ::close,
                 )
@@ -1988,7 +2002,69 @@ private fun GestureSelectorSettingsDialog(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp),
                     contentPadding = PaddingValues(vertical = 12.dp),
                 ) {
-                    item {
+                    if (showControlShortcuts) {
+                        item {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                                TextButton(onClick = { showControlShortcuts = false }) {
+                                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, modifier = Modifier.size(18.dp))
+                                    Text(if (es) "  Selector gestual" else "  Gesture selector")
+                                }
+                                Text(
+                                    if (es) "Mantén el selector y toca la tecla asignada. Si eliges una tecla ya asignada, se libera el atajo anterior."
+                                    else "Hold the selector and tap the assigned key. Reusing a key clears its previous shortcut.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        items(SelectionControlShortcut.entries, key = { it.name }) { action ->
+                            var menuOpen by remember { mutableStateOf(false) }
+                            val assigned = settings.selectionControlShortcuts[action.name].orEmpty()
+                            val title = when (action) {
+                                SelectionControlShortcut.END -> if (es) "Final del texto" else "End of text"
+                                SelectionControlShortcut.START -> if (es) "Inicio del texto" else "Start of text"
+                                SelectionControlShortcut.SELECT_ALL -> if (es) "Seleccionar todo" else "Select all"
+                                SelectionControlShortcut.UNDO -> if (es) "Deshacer" else "Undo"
+                                SelectionControlShortcut.REDO -> if (es) "Rehacer" else "Redo"
+                                SelectionControlShortcut.COPY -> if (es) "Copiar" else "Copy"
+                                SelectionControlShortcut.CUT -> if (es) "Cortar" else "Cut"
+                                SelectionControlShortcut.PASTE -> if (es) "Pegar" else "Paste"
+                                SelectionControlShortcut.FIND -> if (es) "Buscar y reemplazar" else "Find and replace"
+                            }
+                            fun keyLabel(value: String): String = when (value) {
+                                "" -> if (es) "Sin asignar" else "Unassigned"
+                                "space" -> if (es) "Espacio" else "Space"
+                                else -> value.uppercase()
+                            }
+                            ListItem(
+                                headlineContent = { Text(title) },
+                                trailingContent = {
+                                    Box {
+                                        OutlinedButton(onClick = { menuOpen = true }) {
+                                            Text(if (assigned.isEmpty()) keyLabel(assigned) else "Ctrl + ${keyLabel(assigned)}")
+                                        }
+                                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                            (listOf("") + SelectionControlShortcut.availableKeys).forEach { keyValue ->
+                                                DropdownMenuItem(
+                                                    text = { Text(keyLabel(keyValue)) },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        onShortcutChanged(action.name, keyValue)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        item {
+                            TextButton(
+                                onClick = onResetShortcuts,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            ) { Text(if (es) "Restablecer atajos predeterminados" else "Restore default shortcuts") }
+                        }
+                    } else item {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2108,11 +2184,20 @@ private fun GestureSelectorSettingsDialog(
                                     valueRange = SettingsRepository.MIN_SELECTION_GESTURE_SIZE..
                                         SettingsRepository.MAX_SELECTION_GESTURE_SIZE,
                                 )
+                                HorizontalDivider()
+                                ListItem(
+                                    headlineContent = { Text(if (es) "Atajos Ctrl" else "Ctrl shortcuts") },
+                                    supportingContent = {
+                                        Text(if (es) "Ver y editar combinaciones" else "View and edit combinations")
+                                    },
+                                    trailingContent = { SettingsChevron() },
+                                    modifier = Modifier.clickable { showControlShortcuts = true },
+                                )
                                 Text(
                                     if (es) {
-                                        "Mantén el selector con un pulgar. Desliza el otro para seleccionar o toca una tecla: espacio (final), B (inicio), A (todo), Z/Y (deshacer/rehacer), C/X/V (copiar/cortar/pegar), F (buscar y reemplazar). Los atajos dependen de las teclas accesibles y del editor."
+                                        "Mantén el selector con un pulgar. Desliza el otro para seleccionar o toca una tecla asignada. Los atajos dependen de las teclas accesibles y del editor."
                                     } else {
-                                        "Hold the selector with one thumb. Drag with the other to select, or tap a key: Space (end), B (start), A (all), Z/Y (undo/redo), C/X/V (copy/cut/paste), F (find and replace). Shortcuts depend on accessible keys and editor support."
+                                        "Hold the selector with one thumb. Drag with the other to select or tap an assigned key. Shortcuts depend on accessible keys and editor support."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

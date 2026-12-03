@@ -4996,7 +4996,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
         val root = ime.root ?: return null
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
-        var best: SelectionControlShortcut? = null
+        var best: String? = null
         var bestArea = Long.MAX_VALUE
         var visited = 0
         try {
@@ -5005,8 +5005,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
                 try {
                     val bounds = Rect().also(key::getBoundsInScreen)
                     if (!bounds.contains(x, y) || !key.isVisibleToUser) continue
-                    val shortcut = SelectionControlShortcut.fromLabel(key.text?.toString())
-                        ?: SelectionControlShortcut.fromLabel(key.contentDescription?.toString())
+                    val shortcut = SelectionControlShortcut.keyFromLabel(key.text?.toString())
+                        ?: SelectionControlShortcut.keyFromLabel(key.contentDescription?.toString())
                     val area = bounds.width().toLong() * bounds.height()
                     if (shortcut != null && area > 0 && area < bestArea) {
                         best = shortcut
@@ -5024,7 +5024,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
                 queue.removeFirst().recycle()
             }
         }
-        return best
+        return SelectionControlShortcut.fromLabel(best, settingsRepository.settings.value.selectionControlShortcuts)
     }
 
     private fun runSelectionControlShortcut(shortcut: SelectionControlShortcut): Boolean {

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import dev.diego.expanda.service.SelectionControlShortcut
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK, AMOLED }
 enum class ColorSchemeMode { WALLPAPER, DEFAULT, CUSTOM }
@@ -78,6 +79,7 @@ data class AppSettings(
     val selectionToolbarMoreButtonCloseMode: Boolean = false,
     /** Long-press hotspot over the IME for horizontal text selection. */
     val selectionGestureHotspotEnabled: Boolean = true,
+    val selectionControlShortcuts: Map<String, String> = SelectionControlShortcut.defaults,
     /** Horizontal geometry remains relative to the IME. Vertical geometry is migrated to a bottom anchor. */
     val selectionGestureHotspotXFraction: Float = SettingsRepository.DEFAULT_SELECTION_GESTURE_X,
     val selectionGestureHotspotYFraction: Float = SettingsRepository.DEFAULT_SELECTION_GESTURE_Y,
@@ -206,6 +208,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
                 values[Keys.SELECTION_TOOLBAR_MORE_CLOSE_MODE] ?: false,
             selectionGestureHotspotEnabled =
                 values[Keys.SELECTION_GESTURE_HOTSPOT_ENABLED] ?: true,
+            selectionControlShortcuts = SelectionControlShortcut.decode(values[Keys.SELECTION_CONTROL_SHORTCUTS]),
             selectionGestureHotspotXFraction = (
                 values[Keys.SELECTION_GESTURE_HOTSPOT_X] ?: DEFAULT_SELECTION_GESTURE_X
             ).coerceIn(0f, 1f),
@@ -319,6 +322,13 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
     }
     suspend fun setSelectionGestureHotspotEnabled(enabled: Boolean) = store.edit {
         it[Keys.SELECTION_GESTURE_HOTSPOT_ENABLED] = enabled
+    }
+    suspend fun setSelectionControlShortcut(actionId: String, key: String) = store.edit {
+        val current = SelectionControlShortcut.decode(it[Keys.SELECTION_CONTROL_SHORTCUTS])
+        it[Keys.SELECTION_CONTROL_SHORTCUTS] = SelectionControlShortcut.encode(SelectionControlShortcut.assign(current, actionId, key))
+    }
+    suspend fun resetSelectionControlShortcuts() = store.edit {
+        it.remove(Keys.SELECTION_CONTROL_SHORTCUTS)
     }
     suspend fun setSelectionGestureHotspotLayout(
         xFraction: Float,
@@ -454,6 +464,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
         val SELECTION_TOOLBAR_MORE_CLOSE_MODE =
             booleanPreferencesKey("selection_toolbar_more_close_mode")
         val SELECTION_GESTURE_HOTSPOT_ENABLED = booleanPreferencesKey("selection_gesture_hotspot_enabled")
+        val SELECTION_CONTROL_SHORTCUTS = stringPreferencesKey("selection_control_shortcuts")
         val SELECTION_GESTURE_HOTSPOT_X = floatPreferencesKey("selection_gesture_hotspot_x")
         val SELECTION_GESTURE_HOTSPOT_Y = floatPreferencesKey("selection_gesture_hotspot_y")
         val SELECTION_GESTURE_HOTSPOT_WIDTH = floatPreferencesKey("selection_gesture_hotspot_width")
@@ -509,6 +520,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
         values[Keys.SELECTION_TOOLBAR_MORE_CLOSE_MODE] =
             snapshot.selectionToolbarMoreButtonCloseMode
         values[Keys.SELECTION_GESTURE_HOTSPOT_ENABLED] = snapshot.selectionGestureHotspotEnabled
+        values[Keys.SELECTION_CONTROL_SHORTCUTS] = SelectionControlShortcut.encode(snapshot.selectionControlShortcuts)
         values[Keys.SELECTION_ACTION_GROUP_CONFIGS] =
             encodeSelectionActionGroupConfigs(snapshot.selectionActionGroupConfigs)
         values[Keys.DISPLAY_LANGUAGE] = snapshot.displayLanguage.name

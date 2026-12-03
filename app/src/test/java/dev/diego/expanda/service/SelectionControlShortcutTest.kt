@@ -13,4 +13,12 @@ class SelectionControlShortcutTest {
         assertNull(SelectionControlShortcut.fromLabel("abc"))
         assertNull(SelectionControlShortcut.fromLabel(null))
     }
+
+    @Test fun customKeysAndUnassignedActionsRoundTrip() {
+        val updated = SelectionControlShortcut.assign(SelectionControlShortcut.defaults, "END", "z")
+        assertEquals(SelectionControlShortcut.END, SelectionControlShortcut.fromLabel("Z", updated))
+        assertNull(SelectionControlShortcut.fromLabel("space", updated))
+        assertEquals("", updated["UNDO"])
+        assertEquals(updated, SelectionControlShortcut.decode(SelectionControlShortcut.encode(updated)))
+    }
 }
