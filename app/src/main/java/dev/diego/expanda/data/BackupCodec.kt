@@ -101,6 +101,7 @@ object BackupCodec {
         put("selectionToolbarHeightDp", settings.selectionToolbarHeightDp)
         put("selectionToolbarQuickActionIds", JSONArray(settings.selectionToolbarQuickActionIds))
         put("selectionGestureHotspotEnabled", settings.selectionGestureHotspotEnabled)
+        put("selectionGestureLongPressMs", settings.selectionGestureLongPressMs)
         put("selectionControlShortcuts", JSONObject(SelectionControlShortcut.encode(settings.selectionControlShortcuts)))
         put(
             "selectionActionGroupConfigs",
@@ -151,6 +152,12 @@ object BackupCodec {
         ),
         selectionGestureHotspotEnabled =
             json.optBoolean("selectionGestureHotspotEnabled", true),
+        selectionGestureLongPressMs = json.optInt(
+            "selectionGestureLongPressMs", SettingsRepository.DEFAULT_SELECTION_GESTURE_LONG_PRESS_MS,
+        ).coerceIn(
+            SettingsRepository.MIN_SELECTION_GESTURE_LONG_PRESS_MS,
+            SettingsRepository.MAX_SELECTION_GESTURE_LONG_PRESS_MS,
+        ),
         selectionControlShortcuts = SelectionControlShortcut.decode(json.optJSONObject("selectionControlShortcuts")?.toString()),
         selectionToolbarQuickActionIds = if (json.has("selectionToolbarQuickActionIds")) {
             json.stringList("selectionToolbarQuickActionIds")

@@ -4894,7 +4894,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
                     downY = event.rawY
                     val task = Runnable { armSelector() }
                     longPressTask = task
-                    mainHandler.postDelayed(task, SELECTION_GESTURE_LONG_PRESS_MS)
+                    // Read the current preference on each new touch, not when the overlay is created.
+                    mainHandler.postDelayed(task, settingsRepository.settings.value.selectionGestureLongPressMs.toLong())
                     true
                 }
 
@@ -9293,7 +9294,6 @@ class ExpansionAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val SELECTION_GESTURE_LONG_PRESS_MS = 330L
         private const val SELECTION_GESTURE_RELAY_TAP_MS = 32L
         private const val SELECTION_GESTURE_RELAY_ARM_MS = 20L
         private const val SELECTION_GESTURE_RELAY_FAILSAFE_MS = 160L

@@ -79,6 +79,7 @@ data class AppSettings(
     val selectionToolbarMoreButtonCloseMode: Boolean = false,
     /** Long-press hotspot over the IME for horizontal text selection. */
     val selectionGestureHotspotEnabled: Boolean = true,
+    val selectionGestureLongPressMs: Int = SettingsRepository.DEFAULT_SELECTION_GESTURE_LONG_PRESS_MS,
     val selectionControlShortcuts: Map<String, String> = SelectionControlShortcut.defaults,
     /** Horizontal geometry remains relative to the IME. Vertical geometry is migrated to a bottom anchor. */
     val selectionGestureHotspotXFraction: Float = SettingsRepository.DEFAULT_SELECTION_GESTURE_X,
@@ -208,6 +209,10 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
                 values[Keys.SELECTION_TOOLBAR_MORE_CLOSE_MODE] ?: false,
             selectionGestureHotspotEnabled =
                 values[Keys.SELECTION_GESTURE_HOTSPOT_ENABLED] ?: true,
+            selectionGestureLongPressMs = (values[Keys.SELECTION_GESTURE_LONG_PRESS_MS]
+                ?: DEFAULT_SELECTION_GESTURE_LONG_PRESS_MS).coerceIn(
+                MIN_SELECTION_GESTURE_LONG_PRESS_MS, MAX_SELECTION_GESTURE_LONG_PRESS_MS,
+            ),
             selectionControlShortcuts = SelectionControlShortcut.decode(values[Keys.SELECTION_CONTROL_SHORTCUTS]),
             selectionGestureHotspotXFraction = (
                 values[Keys.SELECTION_GESTURE_HOTSPOT_X] ?: DEFAULT_SELECTION_GESTURE_X
@@ -319,6 +324,11 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
     }
     suspend fun setSelectionToolbarMoreButtonCloseMode(closeMode: Boolean) = store.edit {
         it[Keys.SELECTION_TOOLBAR_MORE_CLOSE_MODE] = closeMode
+    }
+    suspend fun setSelectionGestureLongPressMs(durationMs: Int) = store.edit {
+        it[Keys.SELECTION_GESTURE_LONG_PRESS_MS] = durationMs.coerceIn(
+            MIN_SELECTION_GESTURE_LONG_PRESS_MS, MAX_SELECTION_GESTURE_LONG_PRESS_MS,
+        )
     }
     suspend fun setSelectionGestureHotspotEnabled(enabled: Boolean) = store.edit {
         it[Keys.SELECTION_GESTURE_HOTSPOT_ENABLED] = enabled
@@ -464,6 +474,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
         val SELECTION_TOOLBAR_MORE_CLOSE_MODE =
             booleanPreferencesKey("selection_toolbar_more_close_mode")
         val SELECTION_GESTURE_HOTSPOT_ENABLED = booleanPreferencesKey("selection_gesture_hotspot_enabled")
+        val SELECTION_GESTURE_LONG_PRESS_MS = intPreferencesKey("selection_gesture_long_press_ms")
         val SELECTION_CONTROL_SHORTCUTS = stringPreferencesKey("selection_control_shortcuts")
         val SELECTION_GESTURE_HOTSPOT_X = floatPreferencesKey("selection_gesture_hotspot_x")
         val SELECTION_GESTURE_HOTSPOT_Y = floatPreferencesKey("selection_gesture_hotspot_y")
@@ -520,6 +531,9 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
         values[Keys.SELECTION_TOOLBAR_MORE_CLOSE_MODE] =
             snapshot.selectionToolbarMoreButtonCloseMode
         values[Keys.SELECTION_GESTURE_HOTSPOT_ENABLED] = snapshot.selectionGestureHotspotEnabled
+        values[Keys.SELECTION_GESTURE_LONG_PRESS_MS] = snapshot.selectionGestureLongPressMs.coerceIn(
+            MIN_SELECTION_GESTURE_LONG_PRESS_MS, MAX_SELECTION_GESTURE_LONG_PRESS_MS,
+        )
         values[Keys.SELECTION_CONTROL_SHORTCUTS] = SelectionControlShortcut.encode(snapshot.selectionControlShortcuts)
         values[Keys.SELECTION_ACTION_GROUP_CONFIGS] =
             encodeSelectionActionGroupConfigs(snapshot.selectionActionGroupConfigs)
@@ -553,6 +567,10 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
         const val MAX_SELECTION_TOOLBAR_HEIGHT_DP = 88
         const val DEFAULT_SELECTION_TOOLBAR_HEIGHT_DP = 56
         const val MAX_SELECTION_TOOLBAR_QUICK_ACTIONS = 6
+        const val DEFAULT_SELECTION_GESTURE_LONG_PRESS_MS = 330
+        const val MIN_SELECTION_GESTURE_LONG_PRESS_MS = 150
+        const val MAX_SELECTION_GESTURE_LONG_PRESS_MS = 800
+        const val SELECTION_GESTURE_LONG_PRESS_STEP_MS = 10
         const val DEFAULT_SELECTION_GESTURE_X = 0.015f
         const val DEFAULT_SELECTION_GESTURE_Y = 0.63f
         const val DEFAULT_SELECTION_GESTURE_WIDTH = 0.16f

@@ -1512,6 +1512,7 @@ private fun SettingsScreen(
                 settings = state.settings,
                 onDismiss = { showGestureSelectorSettings = false },
                 onEnabledChanged = viewModel::setSelectionGestureHotspotEnabled,
+                onLongPressChanged = { viewModel.setSelectionGestureLongPressMs(it) },
                 onLayoutChanged = viewModel::setSelectionGestureHotspotLayout,
                 onShortcutChanged = { action, key -> viewModel.setSelectionControlShortcut(action, key) },
                 onResetShortcuts = { viewModel.resetSelectionControlShortcuts() },
@@ -1924,6 +1925,7 @@ private fun GestureSelectorSettingsDialog(
     onDismiss: () -> Unit,
     onEnabledChanged: (Boolean) -> Unit,
     onLayoutChanged: (Float, Float, Float, Float) -> Unit,
+    onLongPressChanged: (Int) -> Unit,
     onShortcutChanged: (String, String) -> Unit,
     onResetShortcuts: () -> Unit,
 ) {
@@ -2151,6 +2153,47 @@ private fun GestureSelectorSettingsDialog(
                                     )
                                 }
 
+                                HorizontalDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        if (es) "Pulsación prolongada" else "Long-press duration",
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
+                                    Text("${settings.selectionGestureLongPressMs} ms")
+                                }
+                                Slider(
+                                    value = settings.selectionGestureLongPressMs.toFloat(),
+                                    onValueChange = { value ->
+                                        val step = SettingsRepository.SELECTION_GESTURE_LONG_PRESS_STEP_MS
+                                        onLongPressChanged((value / step).roundToInt() * step)
+                                    },
+                                    valueRange = SettingsRepository.MIN_SELECTION_GESTURE_LONG_PRESS_MS.toFloat()..
+                                        SettingsRepository.MAX_SELECTION_GESTURE_LONG_PRESS_MS.toFloat(),
+                                    steps = (SettingsRepository.MAX_SELECTION_GESTURE_LONG_PRESS_MS -
+                                        SettingsRepository.MIN_SELECTION_GESTURE_LONG_PRESS_MS) /
+                                        SettingsRepository.SELECTION_GESTURE_LONG_PRESS_STEP_MS - 1,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        if (es) "Menos tiempo = activación más rápida" else "Less time = faster activation",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    TextButton(onClick = {
+                                        onLongPressChanged(SettingsRepository.DEFAULT_SELECTION_GESTURE_LONG_PRESS_MS)
+                                    }) {
+                                        Text(if (es) "Restablecer" else "Reset")
+                                    }
+                                }
                                 HorizontalDivider()
                                 Text(
                                     if (es) "Tamaño de la zona" else "Hotspot size",

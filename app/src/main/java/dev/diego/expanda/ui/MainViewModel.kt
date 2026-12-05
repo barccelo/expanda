@@ -273,6 +273,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSelectionToolbarEnabled(enabled: Boolean) = viewModelScope.launch {
         settingsRepository.setSelectionToolbarEnabled(enabled)
     }
+    fun setSelectionGestureLongPressMs(durationMs: Int) = viewModelScope.launch {
+        settingsRepository.setSelectionGestureLongPressMs(durationMs)
+    }
     fun setSelectionGestureHotspotEnabled(enabled: Boolean) = viewModelScope.launch {
         settingsRepository.setSelectionGestureHotspotEnabled(enabled)
     }
