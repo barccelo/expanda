@@ -64,4 +64,13 @@ class SuggestionAnchorPolicyTest {
         assertTrue(dismissal.shouldIgnore(anchor(), "masked", 999L, 1010L, null, null))
         assertFalse(dismissal.shouldIgnore(anchor(), "masked", 1015L, 1020L, null, null))
     }
+    @Test fun `outside touch dismisses popup in chat but not while typing on keyboard`() {
+        val keyboard = AnchorGeometry(0, 1450, 1080, 2350)
+        assertTrue(OverlayOutsideTouchPolicy.shouldDismiss(800f, 1300f, keyboard))
+        assertFalse(OverlayOutsideTouchPolicy.shouldDismiss(120f, 2040f, keyboard))
+        assertFalse(OverlayOutsideTouchPolicy.shouldDismiss(0f, 0f, keyboard))
+        assertFalse(OverlayOutsideTouchPolicy.shouldDismiss(Float.NaN, 980f, keyboard))
+        assertTrue(OverlayOutsideTouchPolicy.shouldDismiss(800f, 1300f, null))
+    }
+
 }

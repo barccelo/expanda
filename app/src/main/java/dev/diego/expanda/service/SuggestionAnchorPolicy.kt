@@ -62,3 +62,18 @@ internal data class SuggestionDismissal(
         const val WINDOW_MS = 1_000L
     }
 }
+
+/** Outside touch events from Android overlays do not have trustworthy coordinates on all devices. */
+internal object OverlayOutsideTouchPolicy {
+    fun shouldDismiss(rawX: Float, rawY: Float, keyboard: AnchorGeometry?): Boolean {
+        if (!rawX.isFinite() || !rawY.isFinite()) return false
+        // Android may deliver ACTION_OUTSIDE as (0, 0); never treat an
+        // unlocated keyboard touch as a tap outside the popup.
+        if (rawX == 0f && rawY == 0f) return false
+        val x = rawX.toInt()
+        val y = rawY.toInt()
+        return keyboard == null ||
+            x < keyboard.left || x >= keyboard.right ||
+            y < keyboard.top || y >= keyboard.bottom
+    }
+}

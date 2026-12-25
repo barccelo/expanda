@@ -335,9 +335,18 @@ class ExpansionAccessibilityService : AccessibilityService() {
                     handleSelectionChanged(event)
                 }
                 AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
+                    dismissOverlaysForFocusChange(event)
                     scheduleSelectionToolbarValidation()
                     scheduleSelectionToolbarResumeAfterFormOverlay()
                     scheduleSuggestionValidation()
+                }
+                AccessibilityEvent.TYPE_VIEW_CLICKED -> dismissOverlaysForHostClick(event)
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                    // WhatsApp may clear its composer on Send without a corresponding
+                    // editable text-change event. Re-check only while suggestions are visible.
+                    if (suggestionOverlay != null &&
+                        event.packageName?.toString() == suggestionAnchor?.packageName
+                    ) scheduleSuggestionValidation()
                 }
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED,
@@ -358,6 +367,80 @@ class ExpansionAccessibilityService : AccessibilityService() {
         } catch (failure: LinkageError) {
             recoverFromEventFailure(failure)
         }
+    }
+
+    private fun activeKeyboardPackage(): String = runCatching {
+        Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+            ?.substringBefore('/')
+            .orEmpty()
+    }.getOrDefault("")
+
+    /** Non-keyboard taps in the host app must dismiss floating editing controls. */
+    private fun dismissOverlaysForHostClick(event: AccessibilityEvent) {
+        if (suggestionOverlay == null && selectionToolbar == null &&
+            pendingSelectionToolbar == null
+        ) return
+        val clickedPackage = event.packageName?.toString().orEmpty()
+        if (clickedPackage.isBlank() || clickedPackage == applicationContext.packageName ||
+            clickedPackage == activeKeyboardPackage()
+        ) return
+        dismissSuggestionsForExternalInteraction()
+        if (selectionToolbar != null || pendingSelectionToolbar != null) hideSelectionToolbar()
+    }
+
+    private fun dismissOverlaysForFocusChange(event: AccessibilityEvent) {
+        val popupAnchor = suggestionAnchor
+        val toolbarAnchor = selectionToolbarState?.anchor
+        if (popupAnchor == null && toolbarAnchor == null) return
+        val eventPackage = event.packageName?.toString().orEmpty()
+        if (eventPackage.isBlank() || eventPackage == applicationContext.packageName ||
+            eventPackage == activeKeyboardPackage()
+        ) return
+        val source = event.source ?: return
+        try {
+            if (popupAnchor != null && eventPackage == popupAnchor.packageName &&
+                (!source.isEditable ||
+                    !SuggestionAnchorPolicy.shouldKeep(
+                        popupAnchor, createSuggestionAnchor(source, eventPackage),
+                    ))
+            ) dismissSuggestionsForExternalInteraction()
+            if (toolbarAnchor != null && eventPackage == toolbarAnchor.packageName &&
+                (!source.isEditable ||
+                    !SuggestionAnchorPolicy.shouldKeep(
+                        toolbarAnchor, createSuggestionAnchor(source, eventPackage),
+                    ))
+            ) hideSelectionToolbar()
+        } finally {
+            @Suppress("DEPRECATION")
+            source.recycle()
+        }
+    }
+
+    private fun dismissSuggestionsForExternalInteraction() {
+        if (suggestionOverlay == null) return
+        if (!suggestionBrowseMode) {
+            suggestionAnchor?.let { anchor ->
+                // Ignore events queued before this tap, but allow a new trigger
+                // immediately when the user begins another message.
+                suggestionDismissal = SuggestionDismissal(
+                    anchor = anchor,
+                    expectedText = null,
+                    completedAt = SystemClock.uptimeMillis(),
+                )
+            }
+        }
+        hideSuggestions()
+    }
+
+    private fun dismissOnOutsideTouch(event: MotionEvent, close: () -> Unit): Boolean {
+        if (event.actionMasked != MotionEvent.ACTION_OUTSIDE) return false
+        val keyboard = inputMethodBounds()?.let {
+            AnchorGeometry(it.left, it.top, it.right, it.bottom)
+        }
+        if (OverlayOutsideTouchPolicy.shouldDismiss(event.rawX, event.rawY, keyboard)) {
+            close()
+        }
+        return true
     }
 
     private fun recoverFromEventFailure(failure: Throwable) {
@@ -1059,6 +1142,9 @@ class ExpansionAccessibilityService : AccessibilityService() {
             setPadding(containerPadding, containerPadding, containerPadding, containerPadding)
             background = ui.panel(16)
             elevation = dp(8).toFloat()
+            setOnTouchListener { _, event ->
+                dismissOnOutsideTouch(event, ::hideSelectionToolbar)
+            }
         }
 
         var handleSettingsMode = false
@@ -1321,7 +1407,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
             toolbarHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -8037,6 +8124,9 @@ class ExpansionAccessibilityService : AccessibilityService() {
             )
             background = ui.panel(SuggestionOverlaySpec.PANEL_RADIUS_DP)
             elevation = dp(8).toFloat()
+            setOnTouchListener { _, event ->
+                dismissOnOutsideTouch(event, ::dismissSuggestionsForExternalInteraction)
+            }
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -8285,7 +8375,9 @@ class ExpansionAccessibilityService : AccessibilityService() {
             popupWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -8850,11 +8942,22 @@ class ExpansionAccessibilityService : AccessibilityService() {
     private fun validateSuggestionAnchor() {
         suggestionValidation = null
         val anchor = suggestionAnchor ?: return
+        // A sent WhatsApp message may clear the composer without a text-change
+        // event. Resolve a fresh node rather than checking only the old focus.
+        clearAccessibilityCache()
         val active = findAnchoredEditor(anchor, allowPassword = suggestionVaultOnly)
         if (active == null) {
             hideSuggestions()
         } else {
-            active.recycle()
+            try {
+                runCatching { active.refresh() }
+                if (!suggestionBrowseMode && !suggestionVaultOnly &&
+                    editableText(active).isBlank()
+                ) hideSuggestions()
+            } finally {
+                @Suppress("DEPRECATION")
+                active.recycle()
+            }
         }
     }
 
