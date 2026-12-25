@@ -173,6 +173,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
     private var suggestionValidation: Runnable? = null
     private var suggestionAnchor: SuggestionAnchor? = null
     private var suggestionVaultOnly = false
+    private var suggestionBrowseMode = false
+    private var suggestionDismissal: SuggestionDismissal? = null
     private var formOverlay: View? = null
     private var vaultOverlayActive = false
     private var vaultOverlayOriginPackage: String? = null
@@ -399,6 +401,27 @@ class ExpansionAccessibilityService : AccessibilityService() {
             )
             val selectionStart = node.textSelectionStart.takeIf { it in 0..text.length } ?: cursor
             val activeAnchor = createSuggestionAnchor(node, packageName)
+            // Android can deliver queued text events from before an action completed,
+            // followed by notifications of our own write. Neither is a new query.
+            suggestionDismissal?.let { dismissal ->
+                if (dismissal.shouldIgnore(
+                        active = activeAnchor,
+                        text = text,
+                        eventAt = event.eventTime,
+                        now = SystemClock.uptimeMillis(),
+                        eventBeforeText = event.beforeText?.toString(),
+                        editorText = node.text?.toString(),
+                    )
+                ) {
+                    hideAutomaticSuggestions(activeAnchor)
+                    return
+                }
+                suggestionDismissal = null
+            }
+            if (formOverlay != null || pendingFormApply != null) {
+                hideSuggestions()
+                return
+            }
 
             if (passwordField) {
                 // Password fields are deliberately limited to Vault behavior:
@@ -469,13 +492,22 @@ class ExpansionAccessibilityService : AccessibilityService() {
                     return
                 }
                 ExpansionUndoDecision.Clear -> reversibleExpansion = null
-                ExpansionUndoDecision.Keep -> return
+                ExpansionUndoDecision.Keep -> {
+                    hideAutomaticSuggestions(activeAnchor)
+                    return
+                }
                 null -> Unit
             }
             suppressedExpansion?.let { suppressed ->
-                if (ExpansionUndoPolicy.isRestoredText(suppressed, activeAnchor, text)) return
+                if (ExpansionUndoPolicy.isRestoredText(suppressed, activeAnchor, text)) {
+                    hideAutomaticSuggestions(activeAnchor)
+                    return
+                }
             }
-            if (text == lastAppliedText && SystemClock.elapsedRealtime() - lastAppliedAt < REENTRANCY_WINDOW_MS) return
+            if (text == lastAppliedText && SystemClock.elapsedRealtime() - lastAppliedAt < REENTRANCY_WINDOW_MS) {
+                hideAutomaticSuggestions(activeAnchor)
+                return
+            }
             if (handleVaultTrigger(
                     node = node,
                     text = text,
@@ -636,6 +668,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
         ) {
             lastAppliedText = withoutTrigger
             lastAppliedAt = SystemClock.elapsedRealtime()
+            dismissSuggestionsAfterAction(node, withoutTrigger)
             when (target) {
                 is VaultTriggerTarget.Entry -> showVaultOverlay(
                     entryId = target.entry.id,
@@ -722,6 +755,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         clearExpansionUndo()
         pendingSmartCursorCase = null
+        suggestionDismissal = null
         hideSuggestions()
         hideFormOverlay()
         hideSelectionToolbar()
@@ -731,6 +765,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         clearExpansionUndo()
         pendingSmartCursorCase = null
+        suggestionDismissal = null
         hideSuggestions()
         hideFormOverlay()
         hideSelectionToolbar()
@@ -3055,6 +3090,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
         suppressedExpansion = null
         lastAppliedText = finalText
         lastAppliedAt = SystemClock.elapsedRealtime()
+        dismissSuggestionsAfterAction(node, finalText)
         finishExpansion(match.match, packageName, settings)
         if (rendered.actions.any { it.type == dev.diego.expanda.engine.TemplateActionType.SEND }) {
             mainHandler.postDelayed({
@@ -5636,7 +5672,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
         outcome: ActionOutcome,
         settings: AppSettings,
     ): Boolean {
-        return setFieldText(
+        val applied = setFieldText(
             node = node,
             originalText = originalText,
             newText = outcome.text,
@@ -5644,6 +5680,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
             selectionEnd = outcome.selectionEnd,
             settings = settings,
         )
+        if (applied) dismissSuggestionsAfterAction(node, outcome.text)
+        return applied
     }
 
     private fun setFieldText(
@@ -7488,6 +7526,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
             if (success) {
                 lastAppliedText = finalText
                 lastAppliedAt = SystemClock.elapsedRealtime()
+                dismissSuggestionsAfterAction(node, finalText)
                 if (settings.hapticFeedback) vibrate()
             }
         } finally {
@@ -7692,7 +7731,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
                         editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                     }.getOrDefault(false)
                     if (pasted) {
-                        hideSuggestions()
+                        dismissSuggestionsAfterAction(editor, expected)
                         finishExpansion(match.match, packageName, settings)
                     } else fallback()
                     return
@@ -7712,6 +7751,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
                     lastAppliedText = expected
                     lastAppliedAt = SystemClock.elapsedRealtime()
                     programmaticSelectionUntil = lastAppliedAt + PROGRAMMATIC_SELECTION_GRACE_MS
+                    dismissSuggestionsAfterAction(editor, expected)
                     if (!requestDeletion(editor)) {
                         // Fallback for editors that reject SET_TEXT. Verify the
                         // selection before CUT so no surrounding text is removed.
@@ -7774,11 +7814,15 @@ class ExpansionAccessibilityService : AccessibilityService() {
     private fun copyVaultSuggestionValues(
         fields: List<VaultField>,
         settings: AppSettings,
+        anchor: SuggestionAnchor,
+        currentText: String?,
     ) {
         if (fields.isEmpty()) return
-        if (settings.hapticFeedback) vibrateTick()
         val values = fields.joinToString("\n", transform = VaultField::value)
+        if (values.isEmpty()) return
         writeVaultClipboard(values, fields.any(VaultField::sensitive))
+        dismissSuggestionsAfterAction(anchor, currentText)
+        if (settings.hapticFeedback) vibrateTick()
     }
 
     private fun insertVaultSuggestionValues(
@@ -7807,6 +7851,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
             val finalCursor = range.start + replacement.length
             val settings = settingsRepository.settings.value
             val passwordField = node.isPassword || isPasswordInput(node.inputType)
+            val finalText = text.replaceRange(range.start, range.end, replacement)
             val success = if (passwordField) {
                 pasteReplacement(
                     node = node,
@@ -7816,7 +7861,6 @@ class ExpansionAccessibilityService : AccessibilityService() {
                     cursor = finalCursor,
                 )
             } else {
-                val finalText = text.replaceRange(range.start, range.end, replacement)
                 setFieldText(
                     node = node,
                     originalText = text,
@@ -7827,8 +7871,12 @@ class ExpansionAccessibilityService : AccessibilityService() {
                 )
             }
             if (success) {
+                if (!passwordField) {
+                    lastAppliedText = finalText
+                    lastAppliedAt = SystemClock.elapsedRealtime()
+                }
+                dismissSuggestionsAfterAction(node, finalText)
                 if (settings.hapticFeedback) vibrateTick()
-                hideSuggestions()
             }
         } finally {
             @Suppress("DEPRECATION")
@@ -7845,6 +7893,10 @@ class ExpansionAccessibilityService : AccessibilityService() {
         showAll: Boolean = false,
         vaultOnly: Boolean = false,
     ) {
+        if (formOverlay != null || pendingFormApply != null) {
+            hideSuggestions()
+            return
+        }
         val typed = if (showAll) "" else currentToken(text, cursor)
         val minimumCharacters = settings.suggestionMinChars.coerceIn(1, MAX_SUGGESTION_LENGTH)
         if (!showAll && !SuggestionMatcher.canShow(typed, minimumCharacters)) {
@@ -8116,6 +8168,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
                         copyVaultSuggestionValues(
                             preferredVaultFields(suggestion.entry),
                             settings,
+                            anchor,
+                            text.takeUnless { vaultOnly },
                         )
                     },
                     onInsert = {
@@ -8147,7 +8201,12 @@ class ExpansionAccessibilityService : AccessibilityService() {
                         )
                     },
                     onCopy = {
-                        copyVaultSuggestionValues(listOf(suggestion.field), settings)
+                        copyVaultSuggestionValues(
+                            listOf(suggestion.field),
+                            settings,
+                            anchor,
+                            text.takeUnless { vaultOnly },
+                        )
                     },
                     onInsert = {
                         insertVaultSuggestionValues(
@@ -8245,6 +8304,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
             suggestionWindowParams = params
             suggestionAnchor = anchor
             suggestionVaultOnly = vaultOnly
+            suggestionBrowseMode = showAll
         }
     }
 
@@ -8557,8 +8617,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
         }
         suppressedExpansion = null
         lastAppliedAt = SystemClock.elapsedRealtime()
+        dismissSuggestionsAfterAction(node, finalText)
         if (settings.hapticFeedback) vibrate()
-        hideSuggestions()
         return true
     }
 
@@ -8632,7 +8692,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
 
             lastAppliedText = withoutTypedPrefix
             lastAppliedAt = SystemClock.elapsedRealtime()
-            hideSuggestions()
+            dismissSuggestionsAfterAction(node, withoutTypedPrefix)
             when (target) {
                 is VaultTriggerTarget.Entry -> showVaultOverlay(
                     entryId = target.entry.id,
@@ -8845,6 +8905,37 @@ class ExpansionAccessibilityService : AccessibilityService() {
         return matched
     }
 
+    private fun dismissSuggestionsAfterAction(node: AccessibilityNodeInfo, expectedText: String) {
+        val packageName = node.packageName?.toString().orEmpty()
+        if (packageName.isBlank()) {
+            hideSuggestions()
+            return
+        }
+        // Do not retain a password value in the dismissal state.
+        val safeText = expectedText.takeUnless { node.isPassword || isPasswordInput(node.inputType) }
+        dismissSuggestionsAfterAction(createSuggestionAnchor(node, packageName), safeText)
+    }
+
+    private fun dismissSuggestionsAfterAction(anchor: SuggestionAnchor, expectedText: String?) {
+        suggestionDismissal = SuggestionDismissal(
+            anchor = anchor,
+            expectedText = expectedText,
+            completedAt = SystemClock.uptimeMillis(),
+        )
+        // A delayed clipboard retry must not close suggestions in a different editor.
+        if (suggestionAnchor?.let { SuggestionAnchorPolicy.shouldKeep(anchor, it) } != false) {
+            hideSuggestions()
+        }
+    }
+
+    private fun hideAutomaticSuggestions(anchor: SuggestionAnchor) {
+        if (!suggestionBrowseMode &&
+            suggestionAnchor?.let { SuggestionAnchorPolicy.shouldKeep(anchor, it) } == true
+        ) {
+            hideSuggestions()
+        }
+    }
+
     private fun hideSuggestions() {
         cancelSuggestionValidation()
         val overlay = suggestionOverlay
@@ -8852,8 +8943,19 @@ class ExpansionAccessibilityService : AccessibilityService() {
         suggestionWindowParams = null
         suggestionAnchor = null
         suggestionVaultOnly = false
+        suggestionBrowseMode = false
         if (overlay != null) {
-            runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(overlay) }
+            val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+            runCatching { windowManager.removeView(overlay) }.onFailure {
+                // Keep a reference to the exact dismissed view for one cleanup retry;
+                // never remove a newer popup that might already be on screen.
+                mainHandler.post {
+                    if (overlay.isAttachedToWindow) {
+                        runCatching { windowManager.removeViewImmediate(overlay) }
+                            .onFailure { failure -> Log.w(TAG, "Suggestion overlay removal failed", failure) }
+                    }
+                }
+            }
         }
     }
 

@@ -33,4 +33,35 @@ class SuggestionAnchorPolicyTest {
         assertTrue(SuggestionAnchorPolicy.shouldKeep(withoutIdentity, anchor(uniqueId = null, viewId = null)))
         assertFalse(SuggestionAnchorPolicy.shouldKeep(withoutIdentity, anchor(uniqueId = null, viewId = null, geometry = AnchorGeometry(11, 20, 300, 80))))
     }
+
+    @Test fun `queued events and own result do not reopen suggestions`() {
+        val dismissal = SuggestionDismissal(anchor(), "expanded", 1000L)
+        assertTrue(dismissal.shouldIgnore(anchor(), "old trigger", 999L, 1010L, "old", "expanded"))
+        assertTrue(dismissal.shouldIgnore(anchor(), "expanded", 1020L, 1020L, "old trigger", "expanded"))
+        assertTrue(dismissal.shouldIgnore(anchor(), "", 1025L, 1030L, "old trigger", "expanded"))
+    }
+
+    @Test fun `genuine new typing is not delayed even when node text is cached`() {
+        val dismissal = SuggestionDismissal(anchor(), "expanded", 1000L)
+        assertFalse(dismissal.shouldIgnore(anchor(), "expanded x", 1030L, 1031L, "expanded", "expanded"))
+        assertFalse(dismissal.shouldIgnore(anchor(), "expanded x", 1030L, 1031L, null, "expanded"))
+    }
+
+    @Test fun `copying a vault suggestion dismisses its unchanged query`() {
+        val dismissal = SuggestionDismissal(anchor(), "login", 1000L)
+        assertTrue(dismissal.shouldIgnore(anchor(), "login", 1020L, 1021L, "login", "login"))
+        assertFalse(dismissal.shouldIgnore(anchor(), "login2", 1025L, 1026L, "login", "login"))
+    }
+
+    @Test fun `unrelated editor and expired dismissal are never blocked`() {
+        val dismissal = SuggestionDismissal(anchor(), "expanded", 1000L)
+        assertFalse(dismissal.shouldIgnore(anchor(windowId = 8), "expanded", 999L, 1020L, null, "expanded"))
+        assertFalse(dismissal.shouldIgnore(anchor(), "expanded", 999L, 2001L, null, "expanded"))
+    }
+
+    @Test fun `password dismissal retains no expected value`() {
+        val dismissal = SuggestionDismissal(anchor(), null, 1000L)
+        assertTrue(dismissal.shouldIgnore(anchor(), "masked", 999L, 1010L, null, null))
+        assertFalse(dismissal.shouldIgnore(anchor(), "masked", 1015L, 1020L, null, null))
+    }
 }
