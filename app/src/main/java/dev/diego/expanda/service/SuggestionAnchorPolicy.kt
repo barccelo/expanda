@@ -108,3 +108,11 @@ internal object SuggestionVisibilityPolicy {
         return query != shownQuery
     }
 }
+
+/** Only peer accessibility windows are exempt from outside-click dismissal. */
+internal object SuggestionPeerPolicy {
+    const val STICKIT_PACKAGE = "com.barccelo.stickit"
+    fun isStickitOverlay(packageName: String?, accessibilityOverlay: Boolean, title: String?): Boolean =
+        accessibilityOverlay && (packageName == STICKIT_PACKAGE ||
+            (packageName == null && title == "Stickit suggestions"))
+}

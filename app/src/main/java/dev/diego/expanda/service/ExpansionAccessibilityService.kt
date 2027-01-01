@@ -360,15 +360,19 @@ class ExpansionAccessibilityService : AccessibilityService() {
                     }
                 }
                 AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
-                    dismissOverlaysForFocusChange(event)
+                    val peer = isStickitOverlayEvent(event)
+                    if (!peer) dismissOverlaysForFocusChange(event)
                     scheduleSelectionToolbarValidation()
                     scheduleSelectionToolbarResumeAfterFormOverlay()
                     scheduleSuggestionValidation()
                 }
                 AccessibilityEvent.TYPE_VIEW_CLICKED -> {
-                    dismissOverlaysForHostClick(event)
-                    // IME clicks do not count as outside taps, but can consume
-                    // the query without a normal editable-text notification.
+                    // Stickit's floating suggestions are not a tap in the
+                    // underlying editor. Keep our window where it already is.
+                    if (!isStickitOverlayEvent(event)) {
+                        dismissOverlaysForHostClick(event)
+                    }
+                    // A sticker send can consume the query without a text event.
                     scheduleSuggestionValidation()
                 }
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
@@ -404,6 +408,66 @@ class ExpansionAccessibilityService : AccessibilityService() {
             ?.substringBefore('/')
             .orEmpty()
     }.getOrDefault("")
+
+    // A peer's accessibility overlay is not the host app. In particular,
+    // touching Stickit must not remove/re-add this popup above it.
+    private fun isStickitWindow(window: AccessibilityWindowInfo): Boolean {
+        if (window.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return false
+        val root = runCatching { window.root }.getOrNull()
+        return try {
+            SuggestionPeerPolicy.isStickitOverlay(
+                root?.packageName?.toString(), true, window.title?.toString(),
+            )
+        } finally {
+            @Suppress("DEPRECATION")
+            root?.recycle()
+        }
+    }
+
+    private fun isStickitOverlayEvent(event: AccessibilityEvent): Boolean {
+        if (suggestionOverlay == null || event.packageName?.toString() != SuggestionPeerPolicy.STICKIT_PACKAGE) return false
+        val available = runCatching { windows }.getOrDefault(emptyList())
+        return try {
+            val window = available.firstOrNull { it.id == event.windowId }
+            // Some editors omit the window from the accessibility snapshot.
+            window?.let(::isStickitWindow) ?: true
+        } finally {
+            @Suppress("DEPRECATION")
+            available.forEach { it.recycle() }
+        }
+    }
+
+    private fun stickitTemporarilyActive(anchor: SuggestionAnchor): Boolean {
+        val available = runCatching { windows }.getOrDefault(emptyList())
+        return try {
+            if (available.none { it.id == anchor.windowId }) return false
+            // Never keep a popup over another foreground application.
+            if (available.any {
+                    it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        it.id != anchor.windowId && (it.isActive || it.isFocused)
+                }) return false
+            available.any { (it.isActive || it.isFocused) && isStickitWindow(it) }
+        } finally {
+            @Suppress("DEPRECATION")
+            available.forEach { it.recycle() }
+        }
+    }
+
+    private fun touchOverStickitOverlay(x: Float, y: Float): Boolean {
+        if (!x.isFinite() || !y.isFinite() || (x == 0f && y == 0f)) return false
+        val available = runCatching { windows }.getOrDefault(emptyList())
+        return try {
+            available.any { window ->
+                if (!isStickitWindow(window)) return@any false
+                val bounds = Rect()
+                window.getBoundsInScreen(bounds)
+                bounds.contains(x.toInt(), y.toInt())
+            }
+        } finally {
+            @Suppress("DEPRECATION")
+            available.forEach { it.recycle() }
+        }
+    }
 
     /** Non-keyboard taps in the host app must dismiss floating editing controls. */
     private fun dismissOverlaysForHostClick(event: AccessibilityEvent) {
@@ -8134,8 +8198,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
         }
 
         val anchor = createSuggestionAnchor(anchorNode, packageName)
-        // Updating the same editor in place keeps the accessibility window's
-        // layer stable. Re-adding it on every keystroke could cover Stickit.
+        // Preserve the existing window for this editor rather than changing
+        // its stacking order on each keystroke.
         val previous = (suggestionOverlay as? FrameLayout)?.takeIf { view ->
             view.isAttachedToWindow && suggestionAnchor?.let {
                 SuggestionAnchorPolicy.shouldKeep(it, anchor)
@@ -8168,7 +8232,9 @@ class ExpansionAccessibilityService : AccessibilityService() {
             background = ui.panel(SuggestionOverlaySpec.PANEL_RADIUS_DP)
             elevation = dp(8).toFloat()
             setOnTouchListener { _, event ->
-                dismissOnOutsideTouch(event, ::dismissSuggestionsForExternalInteraction)
+                if (event.actionMasked == MotionEvent.ACTION_OUTSIDE &&
+                    touchOverStickitOverlay(event.rawX, event.rawY)
+                ) true else dismissOnOutsideTouch(event, ::dismissSuggestionsForExternalInteraction)
             }
         }
         val content = LinearLayout(this).apply {
@@ -8423,9 +8489,6 @@ class ExpansionAccessibilityService : AccessibilityService() {
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            // Identify only this popup to cooperating accessibility overlays.
-            // No editor text or vault data is exposed in the window title.
-            setTitle("Expanda suggestions")
             gravity = Gravity.TOP or Gravity.START
             x = if (settings.suggestionPositionX >= 0) {
                 settings.suggestionPositionX
@@ -9007,6 +9070,11 @@ class ExpansionAccessibilityService : AccessibilityService() {
         val anchor = suggestionAnchor ?: return
         clearAccessibilityCache()
         val active = findAnchoredEditor(anchor, allowPassword = suggestionVaultOnly)
+            ?: if (stickitTemporarilyActive(anchor)) {
+                // Stickit can briefly be reported as the active accessibility
+                // window. Still validate the actual editor and its text below.
+                findAnchoredEditor(anchor, requireActiveWindow = false, allowPassword = suggestionVaultOnly)
+            } else null
         if (active == null) {
             hideSuggestions()
             return
