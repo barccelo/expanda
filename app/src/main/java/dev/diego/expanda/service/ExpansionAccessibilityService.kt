@@ -8134,7 +8134,14 @@ class ExpansionAccessibilityService : AccessibilityService() {
         }
 
         val anchor = createSuggestionAnchor(anchorNode, packageName)
-        hideSuggestions()
+        // Updating the same editor in place keeps the accessibility window's
+        // layer stable. Re-adding it on every keystroke could cover Stickit.
+        val previous = (suggestionOverlay as? FrameLayout)?.takeIf { view ->
+            view.isAttachedToWindow && suggestionAnchor?.let {
+                SuggestionAnchorPolicy.shouldKeep(it, anchor)
+            } == true
+        }
+        if (previous != null) cancelSuggestionValidation() else hideSuggestions()
 
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val ui = OverlayViews(this, resolveNativeTheme(this, settings))
@@ -8150,7 +8157,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
         )
         val estimatedHeight = listMaxHeight + dp(72)
 
-        val container = FrameLayout(this).apply {
+        val container = (previous ?: FrameLayout(this)).apply {
+            removeAllViews()
             setPadding(
                 dp(SuggestionOverlaySpec.HORIZONTAL_PADDING_DP),
                 dp(SuggestionOverlaySpec.TOP_PADDING_DP),
@@ -8415,6 +8423,9 @@ class ExpansionAccessibilityService : AccessibilityService() {
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT,
         ).apply {
+            // Identify only this popup to cooperating accessibility overlays.
+            // No editor text or vault data is exposed in the window title.
+            setTitle("Expanda suggestions")
             gravity = Gravity.TOP or Gravity.START
             x = if (settings.suggestionPositionX >= 0) {
                 settings.suggestionPositionX
@@ -8426,13 +8437,17 @@ class ExpansionAccessibilityService : AccessibilityService() {
             y = y.coerceIn(defaultTop, (safeBottom - popupHeight).coerceAtLeast(defaultTop))
         }
         runCatching {
-            windowManager.addView(container, params)
+            if (previous != null) windowManager.updateViewLayout(container, params)
+            else windowManager.addView(container, params)
             suggestionOverlay = container
             suggestionWindowParams = params
             suggestionAnchor = anchor
             suggestionVaultOnly = vaultOnly
             suggestionBrowseMode = showAll
             suggestionQuery = typed.takeUnless { showAll || vaultOnly }
+        }.onFailure {
+            hideSuggestions()
+            Log.w(TAG, "Could not update suggestion window", it)
         }
     }
 
