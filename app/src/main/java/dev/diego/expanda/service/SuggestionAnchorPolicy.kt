@@ -46,12 +46,16 @@ internal data class SuggestionDismissal(
         now: Long,
         eventBeforeText: String?,
         editorText: String?,
+        eventAddedCount: Int? = null,
     ): Boolean {
         if (!SuggestionAnchorPolicy.shouldKeep(anchor, active)) return false
         if (now - completedAt !in 0..WINDOW_MS) return false
         if (eventAt > 0 && eventAt <= completedAt) return true
         val expected = expectedText ?: return false
         if (text == expected) return true
+        // A late deletion notification can still carry the previous query.
+        // A real new insertion is allowed through immediately.
+        if (expected.isEmpty() && editorText == "" && eventAddedCount == 0) return true
         // Some editors publish an intermediate text snapshot after the write,
         // even though the node already contains our result. A new user edit from
         // that result has beforeText == expected and must be processed immediately.
@@ -75,5 +79,32 @@ internal object OverlayOutsideTouchPolicy {
         return keyboard == null ||
             x < keyboard.left || x >= keyboard.right ||
             y < keyboard.top || y >= keyboard.bottom
+    }
+}
+
+/**
+ * Automatic suggestions belong to the query that opened them, not merely to
+ * the focused editor. Manual browsing is intentionally allowed in an empty
+ * field. Password queries are never retained or compared.
+ */
+internal object SuggestionVisibilityPolicy {
+    fun shouldDismiss(
+        browseMode: Boolean,
+        vaultOnly: Boolean,
+        showingHint: Boolean,
+        editorText: String?,
+        cursor: Int,
+        shownQuery: String?,
+        confirmMismatch: Boolean,
+    ): Boolean {
+        if (browseMode) return false
+        if (showingHint || editorText?.isBlank() == true) return true
+        // Some editors temporarily omit text during a window transition.
+        if (editorText == null) return confirmMismatch
+        if (vaultOnly || shownQuery == null || !confirmMismatch) return false
+        val end = cursor.takeIf { it in 0..editorText.length } ?: editorText.length
+        val before = editorText.substring(0, end)
+        val query = before.substring(before.indexOfLast(Char::isWhitespace) + 1)
+        return query != shownQuery
     }
 }

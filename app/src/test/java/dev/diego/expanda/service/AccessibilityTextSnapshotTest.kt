@@ -43,6 +43,32 @@ class AccessibilityTextSnapshotTest {
         assertEquals("", text)
     }
 
+    @Test fun `empty event beats a stale trigger in the node`() {
+        assertEquals("", AccessibilityTextSnapshot.text("", "Xa", false))
+    }
+
+    @Test fun `full deletion is reconstructed even if the event omits text`() {
+        assertEquals("", AccessibilityTextSnapshot.text(
+            eventTexts = null, nodeText = "Xa", showingHint = false,
+            beforeText = "Xa", fromIndex = 0, addedCount = 0, removedCount = 2,
+        ))
+    }
+
+    @Test fun `only a full deletion counts as clearing the field`() {
+        assertEquals(true, AccessibilityTextSnapshot.clearsField(null, "Xa", 0, 0, 2))
+        assertEquals(true, AccessibilityTextSnapshot.clearsField("", null, 0, 0, 2))
+        assertEquals(false, AccessibilityTextSnapshot.clearsField("X", "Xa", 1, 0, 1))
+        assertEquals(false, AccessibilityTextSnapshot.clearsField("Y", "Xa", 0, 1, 2))
+        assertEquals(false, AccessibilityTextSnapshot.clearsField(null, null, 0, 0, 2))
+    }
+
+    @Test fun `partial deletion preserves the remaining message`() {
+        assertEquals("hello ", AccessibilityTextSnapshot.text(
+            eventTexts = null, nodeText = "hello Xa", showingHint = false,
+            beforeText = "hello Xa", fromIndex = 6, addedCount = 0, removedCount = 2,
+        ))
+    }
+
     @Test fun `no signal at all returns null`() {
         val text = AccessibilityTextSnapshot.text(
             eventTexts = null,

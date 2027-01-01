@@ -174,6 +174,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
     private var suggestionAnchor: SuggestionAnchor? = null
     private var suggestionVaultOnly = false
     private var suggestionBrowseMode = false
+    // Only non-password automatic queries are retained while the popup is open.
+    private var suggestionQuery: String? = null
     private var suggestionDismissal: SuggestionDismissal? = null
     private var formOverlay: View? = null
     private var vaultOverlayActive = false
@@ -329,10 +331,33 @@ class ExpansionAccessibilityService : AccessibilityService() {
                         hideSelectionToolbar()
                     }
                     cancelSuggestionValidation()
+                    val previousAnchor = suggestionAnchor?.takeUnless { suggestionBrowseMode }
+                    val clearedAnchor = previousAnchor?.takeIf {
+                        event.packageName?.toString() == it.packageName &&
+                            event.windowId == it.windowId &&
+                            AccessibilityTextSnapshot.clearsField(
+                                event.text.firstOrNull(), event.beforeText, event.fromIndex,
+                                event.addedCount, event.removedCount,
+                            )
+                    }
                     handleTextChanged(event)
+                    if (clearedAnchor != null) {
+                        // The editor may have no source, or may still expose
+                        // its old text. Do not let queued events reopen the old
+                        // popup after an external action consumed the query.
+                        dismissSuggestionsAfterAction(clearedAnchor, "")
+                    }
+                    // A source-less or non-editable event can still mean the
+                    // composer changed. Validate the live editor after it settles.
+                    if (event.packageName?.toString() == suggestionAnchor?.packageName) {
+                        scheduleSuggestionValidation()
+                    }
                 }
                 AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
                     handleSelectionChanged(event)
+                    if (event.packageName?.toString() == suggestionAnchor?.packageName) {
+                        scheduleSuggestionValidation()
+                    }
                 }
                 AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
                     dismissOverlaysForFocusChange(event)
@@ -340,7 +365,12 @@ class ExpansionAccessibilityService : AccessibilityService() {
                     scheduleSelectionToolbarResumeAfterFormOverlay()
                     scheduleSuggestionValidation()
                 }
-                AccessibilityEvent.TYPE_VIEW_CLICKED -> dismissOverlaysForHostClick(event)
+                AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                    dismissOverlaysForHostClick(event)
+                    // IME clicks do not count as outside taps, but can consume
+                    // the query without a normal editable-text notification.
+                    scheduleSuggestionValidation()
+                }
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                     // WhatsApp may clear its composer on Send without a corresponding
                     // editable text-change event. Re-check only while suggestions are visible.
@@ -474,6 +504,10 @@ class ExpansionAccessibilityService : AccessibilityService() {
                 eventTexts = event.text.firstOrNull(),
                 nodeText = node.text,
                 showingHint = node.isShowingHintText,
+                beforeText = event.beforeText,
+                fromIndex = event.fromIndex,
+                addedCount = event.addedCount,
+                removedCount = event.removedCount,
             ) ?: return
             val cursor = AccessibilityTextSnapshot.cursor(
                 text = text,
@@ -493,7 +527,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
                         eventAt = event.eventTime,
                         now = SystemClock.uptimeMillis(),
                         eventBeforeText = event.beforeText?.toString(),
-                        editorText = node.text?.toString(),
+                        editorText = if (node.isShowingHintText) "" else node.text?.toString(),
+                        eventAddedCount = event.addedCount,
                     )
                 ) {
                     hideAutomaticSuggestions(activeAnchor)
@@ -8397,6 +8432,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
             suggestionAnchor = anchor
             suggestionVaultOnly = vaultOnly
             suggestionBrowseMode = showAll
+            suggestionQuery = typed.takeUnless { showAll || vaultOnly }
         }
     }
 
@@ -8927,11 +8963,24 @@ class ExpansionAccessibilityService : AccessibilityService() {
     }
 
     private fun scheduleSuggestionValidation() {
-        if (suggestionOverlay == null || suggestionAnchor == null) return
-        cancelSuggestionValidation()
-        val validation = Runnable { validateSuggestionAnchor() }
-        suggestionValidation = validation
-        mainHandler.postDelayed(validation, SUGGESTION_VALIDATION_DELAY_MS)
+        val overlay = suggestionOverlay ?: return
+        if (suggestionAnchor == null || suggestionValidation != null) return
+        // Android can report the window change before the editor publishes
+        // its new text. Recheck a bounded number of times, never poll while
+        // the popup is closed, and never act on a replacement popup.
+        fun schedule(pass: Int) {
+            val validation = Runnable {
+                suggestionValidation = null
+                if (suggestionOverlay !== overlay) return@Runnable
+                validateSuggestionAnchor(confirmMismatch = pass > 0)
+                if (suggestionOverlay === overlay && pass < SUGGESTION_VALIDATION_RETRIES) {
+                    schedule(pass + 1)
+                }
+            }
+            suggestionValidation = validation
+            mainHandler.postDelayed(validation, SUGGESTION_VALIDATION_DELAY_MS[pass])
+        }
+        schedule(0)
     }
 
     private fun cancelSuggestionValidation() {
@@ -8939,25 +8988,38 @@ class ExpansionAccessibilityService : AccessibilityService() {
         suggestionValidation = null
     }
 
-    private fun validateSuggestionAnchor() {
-        suggestionValidation = null
+    private fun validateSuggestionAnchor(confirmMismatch: Boolean) {
         val anchor = suggestionAnchor ?: return
-        // A sent WhatsApp message may clear the composer without a text-change
-        // event. Resolve a fresh node rather than checking only the old focus.
         clearAccessibilityCache()
         val active = findAnchoredEditor(anchor, allowPassword = suggestionVaultOnly)
         if (active == null) {
             hideSuggestions()
-        } else {
-            try {
-                runCatching { active.refresh() }
-                if (!suggestionBrowseMode && !suggestionVaultOnly &&
-                    editableText(active).isBlank()
-                ) hideSuggestions()
-            } finally {
-                @Suppress("DEPRECATION")
-                active.recycle()
+            return
+        }
+        try {
+            val refreshed = runCatching { active.refresh() }.getOrDefault(false)
+            val text = if (refreshed && !active.isShowingHintText) active.text?.toString() else null
+            val shouldDismiss = SuggestionVisibilityPolicy.shouldDismiss(
+                browseMode = suggestionBrowseMode,
+                vaultOnly = suggestionVaultOnly,
+                showingHint = refreshed && active.isShowingHintText,
+                editorText = text,
+                cursor = active.textSelectionEnd,
+                shownQuery = suggestionQuery,
+                confirmMismatch = confirmMismatch,
+            )
+            if (shouldDismiss) {
+                // Suppress queued text events for the old query after the
+                // composer has been cleared, but accept new typing at once.
+                if (refreshed && (active.isShowingHintText || text?.isBlank() == true)) {
+                    dismissSuggestionsAfterAction(anchor, "")
+                } else {
+                    hideSuggestions()
+                }
             }
+        } finally {
+            @Suppress("DEPRECATION")
+            active.recycle()
         }
     }
 
@@ -9047,6 +9109,7 @@ class ExpansionAccessibilityService : AccessibilityService() {
         suggestionAnchor = null
         suggestionVaultOnly = false
         suggestionBrowseMode = false
+        suggestionQuery = null
         if (overlay != null) {
             val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
             runCatching { windowManager.removeView(overlay) }.onFailure {
@@ -9550,7 +9613,8 @@ class ExpansionAccessibilityService : AccessibilityService() {
         private const val CLIPBOARD_RETRY_DELAY_MS = 200L
         private const val CLIPBOARD_OVERLAY_TIMEOUT_MS = 800L
         private const val CLIPBOARD_OVERLAY_SETTLE_MS = 100L
-        private const val SUGGESTION_VALIDATION_DELAY_MS = 140L
+        private val SUGGESTION_VALIDATION_DELAY_MS = longArrayOf(140L, 300L, 550L)
+        private const val SUGGESTION_VALIDATION_RETRIES = 2
         private const val SELECTION_TOOLBAR_VALIDATION_DELAY_MS = 180L
         private const val SELECTION_TOOLBAR_STABILITY_DELAY_MS = 280L
         private const val SELECTION_TOOLBAR_DELETE_SUPPRESSION_MS = 420L

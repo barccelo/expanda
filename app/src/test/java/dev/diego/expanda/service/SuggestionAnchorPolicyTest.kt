@@ -59,6 +59,31 @@ class SuggestionAnchorPolicyTest {
         assertFalse(dismissal.shouldIgnore(anchor(), "expanded", 999L, 2001L, null, "expanded"))
     }
 
+    @Test fun `late deletion cannot reopen the old query but new typing can`() {
+        val dismissal = SuggestionDismissal(anchor(), "", 1000L)
+        assertTrue(dismissal.shouldIgnore(anchor(), "Xa", 1020L, 1021L, null, "", 0))
+        assertFalse(dismissal.shouldIgnore(anchor(), "N", 1020L, 1021L, "", "", 1))
+    }
+
+    @Test fun `automatic vault and normal suggestions close when the field clears`() {
+        for (vaultOnly in listOf(false, true)) {
+            assertTrue(SuggestionVisibilityPolicy.shouldDismiss(
+                false, vaultOnly, true, null, -1, if (vaultOnly) null else "Xa", false,
+            ))
+            assertTrue(SuggestionVisibilityPolicy.shouldDismiss(
+                false, vaultOnly, false, "", 0, if (vaultOnly) null else "Xa", false,
+            ))
+        }
+    }
+
+    @Test fun `manual browsing survives an empty field and stale snapshots get a retry`() {
+        assertFalse(SuggestionVisibilityPolicy.shouldDismiss(true, false, true, "", 0, null, true))
+        assertFalse(SuggestionVisibilityPolicy.shouldDismiss(false, false, false, null, -1, "Xa", false))
+        assertFalse(SuggestionVisibilityPolicy.shouldDismiss(false, false, false, "X", 1, "Xa", false))
+        assertTrue(SuggestionVisibilityPolicy.shouldDismiss(false, false, false, "X", 1, "Xa", true))
+        assertFalse(SuggestionVisibilityPolicy.shouldDismiss(false, false, false, "hello Xa", 8, "Xa", true))
+    }
+
     @Test fun `password dismissal retains no expected value`() {
         val dismissal = SuggestionDismissal(anchor(), null, 1000L)
         assertTrue(dismissal.shouldIgnore(anchor(), "masked", 999L, 1010L, null, null))

@@ -30,15 +30,40 @@ internal object AccessibilityTextSnapshot {
         eventTexts: CharSequence?,
         nodeText: CharSequence?,
         showingHint: Boolean,
+        beforeText: CharSequence? = null,
+        fromIndex: Int = -1,
+        addedCount: Int = 0,
+        removedCount: Int = 0,
     ): String? {
         if (showingHint) return ""
+        // A deletion may be delivered before the framework updates node.text.
+        // Reconstruct a pure deletion from the event instead of resurrecting
+        // the old trigger from the cached node.
+        val before = beforeText?.toString()
+        if (before != null && addedCount == 0 && removedCount > 0 &&
+            fromIndex >= 0 && fromIndex <= before.length &&
+            removedCount <= before.length - fromIndex
+        ) return before.removeRange(fromIndex, fromIndex + removedCount)
         val fromEvent = eventTexts?.toString()
-        if (!fromEvent.isNullOrEmpty()) return fromEvent
+        // An explicitly empty event is meaningful; it must beat a stale node.
+        if (fromEvent != null) return fromEvent
         val fromNode = nodeText?.toString()
         if (!fromNode.isNullOrEmpty()) return fromNode
-        // Field is genuinely empty (e.g. user deleted everything); either source confirms it.
-        if (fromEvent != null || fromNode != null) return ""
-        return null
+        return fromNode
+    }
+
+    /** True only when the event explicitly deletes the entire previous field. */
+    fun clearsField(
+        eventText: CharSequence?,
+        beforeText: CharSequence?,
+        fromIndex: Int,
+        addedCount: Int,
+        removedCount: Int,
+    ): Boolean {
+        if (addedCount != 0 || removedCount <= 0 || fromIndex != 0) return false
+        val beforeLength = beforeText?.length
+        return (beforeLength != null && beforeLength > 0 && removedCount >= beforeLength) ||
+            (eventText != null && eventText.isEmpty())
     }
 
     /**
